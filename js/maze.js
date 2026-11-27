@@ -521,10 +521,46 @@
    * @returns {{color:number, emissive:number, emissiveIntensity:number}}
    */
   function coinStyle(colorMode) {
+    /* 2026-11-28.2（用户口径：光要打到墙上，但**金币本身不能过爆**）：
+       金币现在会向周围投出真实点光源（见 coinLightStyle），本体自发光因此**下调**一档，
+       否则"自发光 + 被自己照亮"叠加会糊成一个白点。 */
     if (colorMode === 'light') {
-      return { color: 0xd99a00, emissive: 0xffb300, emissiveIntensity: 0.90 };
+      return { color: 0xc98a00, emissive: 0xffa000, emissiveIntensity: 0.55 };
     }
-    return { color: 0xffd24a, emissive: 0x4a3200, emissiveIntensity: 0.55 };
+    return { color: 0xffd24a, emissive: 0x4a3200, emissiveIntensity: 0.45 };
+  }
+
+  /**
+   * 金币"光溢出"光源的样式（2026-11-28.2）。
+   * 用户口径：金币自发光的光要**印在附近墙壁上**（形成反射光斑），但不能让金币本体过爆。
+   * 做法：维护一个**固定大小**的点光源池（`COIN_LIGHT_POOL` 盏），每帧只把它们分配给
+   * 离玩家最近的少数未拾取金币 —— 困难档 60 枚金币也只常驻 2 盏灯（每枚一盏会在手机上直接掉帧）。
+   * 池子大小固定还有一个关键好处：three.js 的着色器按"场景灯光数量"编译，
+   * 灯数不变就不会在拾取金币时触发整场景着色器重编译。
+   * 不给金币灯开阴影（castShadow=false）：2 盏带阴影的点光代价过高，且近距离光斑不需要方向阴影。
+   */
+  var COIN_LIGHT_POOL = 2;
+  function coinLightStyle(colorMode) {
+    /* decay 用 1.3（物理正确口径下 2 = 平方反比）：平方反比会让贴脸处过亮、
+       两步之外骤暗，即"内圈特别亮、外圈暗"。1.3 的衰减更平缓，光斑铺得开、过渡自然。 */
+    if (colorMode === 'light') {
+      return { color: 0xffb347, intensity: 1.7, distance: 7.0, decay: 1.3 };
+    }
+    return { color: 0xffcf66, intensity: 2.1, distance: 7.0, decay: 1.3 };
+  }
+
+  /**
+   * 金币地面光环的样式（2026-11-28 第二次调整，用户口径："金币要有起点/终点那种泛光"）。
+   * 起点 / 终点的"泛光"= 地面光环（Ring）+ 本体自发光 + 呼吸；金币原本只有本体自发光，
+   * 白色模式下看着像一枚扁平黄圈。这里给金币补上同一种视觉语言的**地面光环**。
+   * 明暗差异：深色用亮金 + AdditiveBlending（发光感），浅色用深金 + NormalBlending
+   * （加色到亮地板上会变白，见 blendFor 的说明）。
+   */
+  function coinGlowStyle(colorMode) {
+    if (colorMode === 'light') {
+      return { color: 0xb8860b, opacity: 0.62 };
+    }
+    return { color: 0xffd24a, opacity: 0.50 };
   }
 
   /**
@@ -569,6 +605,12 @@
     this.capsMaterial = null;
     this.gridMaterial = null;      // 地板网格线材质（applyTheme 要换纹理/透明度）
     this.gridTexture = null;
+    this.coinGlow = null;          // 金币地面光环（1 个 InstancedMesh，全部金币共用）
+    this.coinGlowMaterial = null;
+    this.coinLights = null;        // 金币光溢出光源池（常驻 2 盏，见 COIN_LIGHT_POOL）
+    this.coinLightTargets = null;  // 每盏灯绑定的金币下标（-1 = 未分配）
+    this.coinLightBase = 0;
+    this._coinLightAccum = 0;
     this.wallBoxCount = 0;
     // 视距裁剪状态（默认关；由 main.js 按设置切换，见 setViewCulling）
     this.viewCullEnabled = false;
@@ -960,6 +1002,61 @@
       this.coins.push({ mesh: coin, x: coinSpots[ci].x, y: coinSpots[ci].y, world: cw, collected: false });
     }
     this.totalCoins = this.coins.length;
+
+    /* ---------- 金币地面光环（2026-11-28，用户口径：要起点/终点那种泛光） ----------
+       视觉：与起点/终点同一种"地面 Ring + 呼吸"的语言，叠在本体自发光之上。
+       性能：**全部金币共用 1 个 InstancedMesh** —— 不是每枚一个 Mesh（60 次绘制），
+       更不是每枚一盏 PointLight（60 盏灯，帧率必掉）；拾取时把对应实例缩到 0 隐藏。
+       注意：实例分散在全图，包围球判定不可靠，关掉 frustumCulled（与路径光带同一处理）。 */
+    if (this.coins.length > 0) {
+      var glowStyle = coinGlowStyle(this.colorMode);
+      /* 软渐变光晕（不是硬边圆环）：PlaneGeometry + 径向渐变纹理。
+         计划尺寸 1.6m×1.6m，中心 0.55 alpha 平滑衰减到 0 —— 见 getCoinGlowTexture 的说明。 */
+      var coinGlowGeo = new THREE.PlaneGeometry(1.6, 1.6);
+      var coinGlowMat = new THREE.MeshBasicMaterial({
+        map: getCoinGlowTexture(),
+        color: glowStyle.color, transparent: true, opacity: glowStyle.opacity,
+        side: THREE.DoubleSide, depthWrite: false, blending: blendFor(this.colorMode)
+      });
+      coinGlowMat.__baseOpacity = glowStyle.opacity;
+      var coinGlowMesh = new THREE.InstancedMesh(coinGlowGeo, coinGlowMat, this.coins.length);
+      coinGlowMesh.name = 'coinGlows';
+      coinGlowMesh.frustumCulled = false;
+      var cgm = new THREE.Matrix4();
+      var cgq = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+      var cgs = new THREE.Vector3(1, 1, 1);
+      for (var cgi = 0; cgi < this.coins.length; cgi++) {
+        var cgc = this.coins[cgi];
+        cgm.compose(new THREE.Vector3(cgc.world.x, 0.05, cgc.world.z), cgq, cgs);
+        coinGlowMesh.setMatrixAt(cgi, cgm);
+        cgc.glowIndex = cgi;
+      }
+      coinGlowMesh.instanceMatrix.needsUpdate = true;
+      this.group.add(coinGlowMesh);
+      this.coinGlow = coinGlowMesh;
+      this.coinGlowMaterial = coinGlowMat;
+    }
+
+    /* ---------- 金币光溢出（2026-11-28.2，用户口径：光要印在墙上） ----------
+       常驻 `COIN_LIGHT_POOL` 盏点光源，每帧把最近的金币分配给它们（见 update）。
+       之所以"常驻"而不是"按需 add/remove"：three.js 的材质着色器按场景灯光数编译，
+       灯数变化会触发**整场景着色器重编译**（换关/拾取时卡一下）；固定灯数 + 只调 intensity
+       就没有这个问题。初始 intensity=0、不投影。 */
+    if (this.coins.length > 0) {
+      var clStyle = coinLightStyle(this.colorMode);
+      this.coinLights = [];
+      this.coinLightTargets = [];   // 每盏灯当前绑定的金币下标（-1 = 未分配）
+      for (var cli = 0; cli < COIN_LIGHT_POOL; cli++) {
+        var cl = new THREE.PointLight(clStyle.color, 0, clStyle.distance, clStyle.decay);
+        cl.castShadow = false;
+        cl.position.set(0, 1.0, 0);
+        this.group.add(cl);
+        this.coinLights.push(cl);
+        this.coinLightTargets.push(-1);
+      }
+      this.coinLightBase = clStyle.intensity;
+      this._coinLightAccum = 0;
+    }
 
     /* ---------- 迷宫地图道具（每局 1 个，拾取后 mapUnlock 进背包，由玩家在道具面板使用后解锁小地图） ---------- */
     var mapSpot = pickMapSpot(maze, maze.start, maze.end, coinSpots, maze.rng);
@@ -1388,6 +1485,28 @@
       }
     }
 
+    /* 金币光溢出（2026-11-28.2）：光源颜色与基础强度随明暗切换 */
+    if (this.coinLights && this.coinLights.length) {
+      var cls = coinLightStyle(this.colorMode);
+      this.coinLightBase = cls.intensity;
+      for (var clk = 0; clk < this.coinLights.length; clk++) {
+        this.coinLights[clk].color.setHex(cls.color);
+        this.coinLights[clk].distance = cls.distance;
+        this.coinLights[clk].decay = (typeof cls.decay === 'number') ? cls.decay : 1;
+      }
+    }
+
+    /* 金币地面光环（2026-11-28）：混合方式与配色都随明暗变，必须重建材质参数；
+       实例矩阵不用动（位置与形状不变，改变的只是材质）。 */
+    if (this.coinGlowMaterial) {
+      var cgs2 = coinGlowStyle(this.colorMode);
+      this.coinGlowMaterial.color.setHex(cgs2.color);
+      this.coinGlowMaterial.opacity = cgs2.opacity;
+      this.coinGlowMaterial.__baseOpacity = cgs2.opacity;
+      this.coinGlowMaterial.blending = blendFor(this.colorMode);
+      this.coinGlowMaterial.needsUpdate = true;
+    }
+
     /* 地板网格线（2026-11-28）：明暗切换后纹理与透明度都要重算，
        否则白色模式下会继续用"深色模式的白细线"，看起来就是一块纯白地面。 */
     if (this.gridMaterial) {
@@ -1474,7 +1593,13 @@
   };
 
   /** 每帧更新（粒子 / 传送门旋转 / 金币旋转） */
-  MazeView.prototype.update = function (dt, elapsed) {
+  /**
+   * @param {number} dt 帧间隔
+   * @param {number} elapsed 本局累计时间（动画用）
+   * @param {{x:number,z:number}} [focus] 视觉焦点（玩家 / 回放幽灵位置）——
+   *   金币光溢出只分配给"离焦点最近的金币"，无焦点时沿用上一次分配
+   */
+  MazeView.prototype.update = function (dt, elapsed, focus) {
     this.time += dt;
     // 传送门旋转
     if (this.portalRing) this.portalRing.rotation.z += dt * 0.6;
@@ -1511,6 +1636,18 @@
       if (ci.sprite) ci.sprite.position.y = ci.mesh.position.y + 0.6;
     }
 
+    /* 金币光溢出：灯必须**每帧跟着金币的当前高度**（金币在上下浮动）。
+       放在金币动画之后，这样读到的是本帧刚算出的 y，而不是上一帧的（否则光会滞后一帧、看起来"脱节"）。 */
+    if (this.coinLights && this.coinLights.length && this.coinLightTargets) {
+      for (var cli2 = 0; cli2 < this.coinLights.length; cli2++) {
+        var tgt = this.coinLightTargets[cli2];
+        if (tgt < 0) continue;
+        var tcoin = this.coins[tgt];
+        if (!tcoin || tcoin.collected) continue;
+        this.coinLights[cli2].position.set(tcoin.world.x, tcoin.mesh.position.y, tcoin.world.z);
+      }
+    }
+
     // 地图道具：漂浮 / 自转 / 呼吸光
     if (this.mapItem && !this.mapItem.collected) {
       var mi = this.mapItem;
@@ -1529,10 +1666,75 @@
       if (mi.ring) mi.ring.rotation.z += dt * 0.7;
     }
 
+    /* 金币光溢出：
+       ① **分配**（哪盏灯照哪枚金币）每 100ms 一次 —— 金币位置不动，只有玩家在动；
+       ② **跟随**每帧都做 —— 金币本身在上下浮动（见下面的金币动画），
+          若灯不跟着动，就会"金币在浮、光圈不动"，而且灯固定在 y=1.0 会在金币下方形成
+          中心过亮的光斑（用户反馈"内圈特别亮、外圈暗"）。 */
+    if (this.coinLights && this.coinLights.length) {
+      if (focus) {
+        this._coinLightAccum = (this._coinLightAccum || 0) + dt;
+        if (this._coinLightAccum >= 0.1) {
+          this._coinLightAccum = 0;
+          this.assignCoinLights(focus);
+        }
+      }
+    }
+
+    // 金币地面光环呼吸（与起点/终点同一语言；只改材质透明度，成本可忽略）
+    if (this.coinGlowMaterial) {
+      var glowBase = this.coinGlowMaterial.__baseOpacity || 0.5;
+      this.coinGlowMaterial.opacity = glowBase * (0.82 + Math.sin(this.time * 3.0) * 0.18);
+    }
+
     // 起点光点脉动
     if (this.startOrb) {
       var s = 1 + Math.sin(this.time * 3.0) * 0.15;
       this.startOrb.scale.set(s, s, s);
+    }
+  };
+
+  /**
+   * 把光源池分配给"离焦点最近的未拾取金币"（2026-11-28.2）。
+   * 复杂度 O(金币数 × 池大小)，困难档 61 枚 × 2，每 100ms 一次 —— 可忽略。
+   * 超过 `distance` 的金币不分配（光源 intensity=0），避免远处金币无谓地占用灯。
+   */
+  MazeView.prototype.assignCoinLights = function (focus) {
+    var pool = this.coinLights;
+    if (!pool || !pool.length || !focus) return;
+    var style = coinLightStyle(this.colorMode);
+    var maxD = style.distance;
+    var maxD2 = maxD * maxD;
+    var best = [];   // [{idx, d2}]
+    for (var i = 0; i < this.coins.length; i++) {
+      var c = this.coins[i];
+      if (c.collected) continue;
+      var dx = focus.x - c.world.x;
+      var dz = focus.z - c.world.z;
+      var d2 = dx * dx + dz * dz;
+      if (d2 > maxD2) continue;
+      best.push({ idx: i, d2: d2 });
+    }
+    best.sort(function (a, b) { return a.d2 - b.d2; });
+    for (var p = 0; p < pool.length; p++) {
+      var light = pool[p];
+      if (p < best.length) {
+        var coin = this.coins[best[p].idx];
+        // 距离越近越亮（线性衰减，再乘基础强度）；夹在 [0.2, 1] 防止贴脸时刺眼
+        var k = 1 - Math.sqrt(best[p].d2) / maxD;
+        if (k < 0.2) k = 0.2;
+        // 先放到金币"当前"高度（金币在浮动），update 里之后每帧再跟随一次
+        light.position.set(coin.world.x, coin.mesh.position.y, coin.world.z);
+        light.color.setHex(style.color);
+        light.intensity = style.intensity * k;
+        light.distance = style.distance;
+        light.decay = (typeof style.decay === 'number') ? style.decay : 1;
+        this.coinLightTargets[p] = best[p].idx;
+      } else {
+        // 池里多余的光一律关掉（灯数不变、只改强度 —— 不触发着色器重编译）
+        light.intensity = 0;
+        this.coinLightTargets[p] = -1;
+      }
     }
   };
 
@@ -1548,6 +1750,13 @@
         c.collected = true;
         c.mesh.visible = false;
         if (c.sprite) c.sprite.visible = false; // 色盲标识同步隐藏
+        // 地面光环：把对应实例缩到 0（实例不能单独 visible，只能靠矩阵）
+        if (this.coinGlow && typeof c.glowIndex === 'number') {
+          var hideM = new THREE.Matrix4().makeScale(0, 0, 0);
+          hideM.setPosition(c.world.x, 0.05, c.world.z);
+          this.coinGlow.setMatrixAt(c.glowIndex, hideM);
+          this.coinGlow.instanceMatrix.needsUpdate = true;
+        }
         got++;
       }
     }
@@ -1585,6 +1794,9 @@
     if (this.walls && typeof this.walls.dispose === 'function') this.walls.dispose();
     if (this.caps && typeof this.caps.dispose === 'function') this.caps.dispose();
     this.group.traverse(function (obj) {
+      /* InstancedMesh 的 instanceMatrix 挂在网格自己身上，geometry.dispose() 清不掉它，
+         必须让网格自己派发 dispose（与路径光带 / BUG-040 同一回事）。 */
+      if (obj.isInstancedMesh && typeof obj.dispose === 'function') obj.dispose();
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {
         if (Array.isArray(obj.material)) obj.material.forEach(function (m) { disposeMat(m); });
@@ -1612,6 +1824,12 @@
     this.capsMaterial = null;
     this.gridMaterial = null;
     this.gridTexture = null;
+    this.coinGlow = null;
+    this.coinGlowMaterial = null;
+    this.coinLights = null;
+    this.coinLightTargets = null;
+    this.coinLightBase = 0;
+    this._coinLightAccum = 0;
     this.particles = null;
     this.startSprite = null;
     this.endSprite = null;
@@ -1639,6 +1857,35 @@
     var tex = new THREE.CanvasTexture(cv);
     tex.anisotropy = 2;
     tex.needsUpdate = true;
+    return tex;
+  }
+
+  /**
+   * 金币地面光晕的纹理（2026-11-28.3，用户反馈"内圈特别亮、外圈暗"）。
+   * 原实现用 RingGeometry（0.30~0.48 的硬边圆环）+ 中心点光源：环是硬的、灯又是中心最亮，
+   * 于是"内圈亮、外圈暗"，而且环与灯光边界对不上，很怪。
+   * 改为**径向渐变的软光晕**：中心约 0.55 alpha、向外平滑衰减到 0，没有硬边；
+   * 配合下面把点光源改成柔衰减（decay 1.3）并跟随金币浮动，观感才像"金币在发光"。
+   * 纹理是模块级共享缓存（所有金币 / 每局复用同一份），标记 __cbShared 防误 dispose。
+   */
+  var coinGlowTexture = null;
+  function getCoinGlowTexture() {
+    if (coinGlowTexture) return coinGlowTexture;
+    var size = 128;
+    var cv = document.createElement('canvas');
+    cv.width = cv.height = size;
+    var g = cv.getContext('2d');
+    var grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, 'rgba(255,255,255,0.55)');
+    grad.addColorStop(0.35, 'rgba(255,255,255,0.30)');
+    grad.addColorStop(0.7, 'rgba(255,255,255,0.10)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+    var tex = new THREE.CanvasTexture(cv);
+    tex.needsUpdate = true;
+    tex.__cbShared = true;   // 模块级共享：关卡销毁时不要 release
+    coinGlowTexture = tex;
     return tex;
   }
 
@@ -1748,6 +1995,10 @@
     /* 2026-11-28：金币 / 地板网格的明暗样式是纯函数，导出供无头自证脚本断言
        （与 mergeWallRects 同一口径：不碰 THREE，可在 Node 里直接调）。 */
     coinStyle: coinStyle,
+    coinGlowStyle: coinGlowStyle,
+    coinLightStyle: coinLightStyle,
+    getCoinGlowTexture: getCoinGlowTexture,
+    COIN_LIGHT_POOL: COIN_LIGHT_POOL,
     gridStyle: gridStyle,
     generate: generate,
     carveLoops: carveLoops,

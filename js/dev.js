@@ -696,7 +696,14 @@
         }).join('') +
       '</div>' +
       '<div class="dev-row"><label>阴影</label>' + btn(s.shadows ? '开' : '关', 'toggle-setting', 'shadows') +
-        '<label>雾</label>' + btn(s.fog ? '开' : '关', 'toggle-setting', 'fog') + '</div>');
+        '<label>雾</label>' + btn(s.fog ? '开' : '关', 'toggle-setting', 'fog') + '</div>' +
+      /* 阴影质量（2026-11-28.2）：高画质下阴影边缘锯齿明显，提供标准/高清两档 */
+      '<div class="dev-row"><label>阴影质量</label>' +
+        [['standard', '标准'], ['high', '高清']].map(function (it) {
+          return '<button class="dev-btn' + ((s.shadowQuality || 'standard') === it[0] ? ' is-active' : '') + '"' +
+            ' data-act="set-setting" data-arg="shadowQuality:' + it[0] + '">' + it[1] + '</button>';
+        }).join('') +
+      '</div>');
 
     html += card('视角 / 手感', '',
       '<div class="dev-row"><label>FOV</label>' +

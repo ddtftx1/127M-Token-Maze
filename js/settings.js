@@ -36,6 +36,10 @@
     moveSpeed: 1.0,       // 移动速度倍率 0.5~2
     quality: 'mid',       // 画质 low | mid | high
     shadows: false,       // 阴影开关
+    /* 阴影质量（2026-11-28.2，用户口径：高画质下阴影边缘锯齿明显，要能调）：
+       standard = 1024 阴影贴图（默认，与原行为一致）；high = 2048（更细，略耗性能）。
+       低画质固定 512（由 main.js 的档位口径决定，不受本项影响 —— 低画质本来就不追求阴影质量）。 */
+    shadowQuality: 'standard',
     fog: true,            // 雾效开关
     minimap: true,        // 小地图开关
     minimapCoins: false,  // 小地图显示全部金币位置（未探索用轮廓）
@@ -121,6 +125,8 @@
     if (typeof data.moveSpeed === 'number' && isFinite(data.moveSpeed)) settings.moveSpeed = clamp(data.moveSpeed, 0.5, 2);
     if (['low', 'mid', 'high'].indexOf(data.quality) >= 0) settings.quality = data.quality;
     if (typeof data.shadows === 'boolean') settings.shadows = data.shadows;
+    // 阴影质量：只接受合法枚举；旧存档没有该字段时保持 standard（观感与改动前一致）
+    if (['standard', 'high'].indexOf(data.shadowQuality) >= 0) settings.shadowQuality = data.shadowQuality;
     if (typeof data.fog === 'boolean') settings.fog = data.fog;
     if (typeof data.minimap === 'boolean') settings.minimap = data.minimap;
     if (typeof data.minimapCoins === 'boolean') settings.minimapCoins = data.minimapCoins;

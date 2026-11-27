@@ -174,11 +174,24 @@
    * setupLights() 只在初始化时跑一次，切画质时太阳强度与阴影贴图尺寸要在这里补。
    * 阴影贴图一旦分配，尺寸就固定了：必须丢弃 map，让下一次渲染按新尺寸重新分配。
    */
+  /**
+   * 阴影贴图边长（2026-11-28.2）。
+   * 口径：低画质固定 512（低画质本就不追求阴影）；其余看「阴影质量」设置：
+   * standard = 1024（原行为）、high = 2048。
+   * 用户反馈"高画质下阴影边缘锯齿明显"—— 单纯加大贴图只是一半，
+   * 另一半是阴影相机跟着玩家、把覆盖范围从 ±60m 收紧到 ±30m（见 updateSunShadow），
+   * 两者叠加后每 texel 从约 5.8cm 提到约 1.5cm（2048/60m）。
+   */
+  function shadowMapSize(settings) {
+    if (settings.quality === 'low') return 512;
+    return settings.shadowQuality === 'high' ? 2048 : 1024;
+  }
+
   function applyQualityToSun(settings) {
     if (!Game.sun) return;
     var low = settings.quality === 'low';
     Game.sun.intensity = (low ? 0.7 : 1.1) * lightScale(settings);
-    var size = low ? 512 : 1024;
+    var size = shadowMapSize(settings);
     if (Game.sun.shadow.mapSize.width !== size || Game.sun.shadow.mapSize.height !== size) {
       Game.sun.shadow.mapSize.width = size;
       Game.sun.shadow.mapSize.height = size;
@@ -514,15 +527,22 @@
     var sun = new THREE.DirectionalLight(0xffffff, (settings.quality === 'low' ? 0.7 : 1.1) * scale);
     sun.position.set(30, 60, 20);
     sun.castShadow = !!settings.shadows;
-    var s = 60;
+    /* 阴影相机覆盖范围（2026-11-28.2）：从 ±60m 收紧到 ±30m。
+       原因：sun 现在**跟随玩家**（updateSunShadow 每帧把光源与 target 移到玩家附近），
+       覆盖范围一大，同样的阴影贴图摊到更大面积上 → 每 texel 更粗 → 阴影边缘锯齿。
+       ±30m 足够覆盖玩家周围 60m 见方的区域，再远有雾遮挡，缩放后每 texel 提升约 4 倍。 */
+    var s = 30;
     sun.shadow.camera.left = -s;
     sun.shadow.camera.right = s;
     sun.shadow.camera.top = s;
     sun.shadow.camera.bottom = -s;
     sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 200;
-    sun.shadow.mapSize.width = settings.quality === 'low' ? 512 : 1024;
-    sun.shadow.mapSize.height = settings.quality === 'low' ? 512 : 1024;
+    sun.shadow.camera.far = 120;
+    /* normalBias：沿法线把小物体推离表面一点，抑制阴影痤疮（自阴影条纹）。
+       纯 bias 会造成"影子与物体分离"（peter-panning），normalBias 没有这个副作用。 */
+    sun.shadow.normalBias = 0.02;
+    sun.shadow.mapSize.width = shadowMapSize(settings);
+    sun.shadow.mapSize.height = shadowMapSize(settings);
     scene.add(sun);
     sun.target.position.set(0, 0, 0);
     scene.add(sun.target);
@@ -555,6 +575,31 @@
       if (scene.background && scene.background.setHex) scene.background.setHex(color);
     } else {
       scene.fog = null;
+    }
+  }
+
+  /**
+   * 阴影相机跟随玩家（2026-11-28.2）。
+   * 原实现 sun 固定在 (30,60,20)、目标固定在原点、阴影相机 ±60m ——
+   * 在 121×121（242m 见方）里只覆盖中心一小块，远处根本没有阴影；
+   * 而覆盖 120m 又让 1024 贴图每 texel 约 5.8cm，高画质下阴影边缘锯齿明显。
+   * 现在每帧把太阳与 target 平移到玩家附近（方向不变，所以阴影方向观感一致），
+   * 覆盖范围收紧到 ±30m，texel 密度提升约 4 倍。
+   * @param {number} [x] 阴影中心 X（缺省用玩家位置；回放时可传幽灵位置）
+   * @param {number} [z] 阴影中心 Z
+   */
+  function updateSunShadow(x, z) {
+    if (!Game.sun) return;
+    var px = (typeof x === 'number') ? x : (Game.player ? Game.player.pos.x : null);
+    var pz = (typeof z === 'number') ? z : (Game.player ? Game.player.pos.z : null);
+    if (px === null || pz === null) return;
+    if (Game._sunAtX === px && Game._sunAtZ === pz) return;   // 没动就不重复写矩阵
+    Game._sunAtX = px;
+    Game._sunAtZ = pz;
+    Game.sun.position.set(px + 30, 60, pz + 20);
+    if (Game.sun.target) {
+      Game.sun.target.position.set(px, 0, pz);
+      Game.sun.target.updateMatrixWorld();
     }
   }
 
@@ -1577,8 +1622,9 @@
     Game.replayGhost.setPose(pose.x, pose.z, pose.yaw);
     Game.replayGhost.update(dt);
 
-    // 场景动画继续（传送门 / 粒子等）
-    if (Game.mazeView) Game.mazeView.update(dt, Game.replayT);
+    // 场景动画继续（传送门 / 粒子等）；focus 让金币光溢出跟着回放幽灵
+    if (Game.mazeView) Game.mazeView.update(dt, Game.replayT, { x: pose.x, z: pose.z });
+    updateSunShadow(pose.x, pose.z);
 
     // 相机：跟随幽灵（第三人称）或全景俯视
     var cam = Game.camera;
@@ -1776,8 +1822,11 @@
       // 3) 计时
       Game.elapsed += dt;
 
-      // 4) 场景动画
-      Game.mazeView.update(dt, Game.elapsed);
+      // 3.5) 阴影相机跟随玩家（2026-11-28.2：阴影贴图利用率 + 消除锯齿的关键一半）
+      updateSunShadow();
+
+      // 4) 场景动画（focus 供"金币光溢出"挑选最近的金币）
+      Game.mazeView.update(dt, Game.elapsed, Game.player.pos);
       Game.player.updatePathVisual(dt, Game.elapsed);
 
       // 4.1) 回放记录（每 100ms 一帧，供通关后回放 / 幽灵对战）
@@ -2016,6 +2065,15 @@
           Game.player.applyColorMode();
         }
       }
+    }
+
+    // 阴影质量（2026-11-28.2）：换档只需重设 mapSize（applyQualityToSun 内部会 dispose 旧 map
+    // 让下一次渲染按新尺寸重建），不重建关卡、不丢进度。
+    if (evt.key === 'shadowQuality' || evt.reset) {
+      applyQualityToSun(settings);
+      /* 阴影贴图尺寸变更后必须让渲染器下一帧重建 shadow map；
+         three 在 mapSize 改变且旧 map 被 dispose 后会自动重建，这里补一次脏标记保证画出来。 */
+      markSceneDirty();
     }
 
     // 阴影（性能模式会级联把 shadows 写成 false，所以它也要进这个分支 —— 见 setSetting 的注释）

@@ -241,7 +241,7 @@
       'pause-menu', 'btn-resume', 'btn-restart', 'btn-settings-pause', 'btn-menu',
       'settings-panel', 'set-fov', 'val-fov', 'set-sensitivity', 'val-sensitivity',
       'set-invert-yaw', 'set-invert-pitch', 'set-speed', 'val-speed',
-      'set-quality-select', 'set-shadows', 'set-fog',
+      'set-quality-select', 'set-shadows', 'set-shadow-quality', 'set-fog',
       // 性能三件套（2026-11-15）：漏在这里 = bindSwitch/setCheck 静默失效（el 缓存是唯一入口）
       'set-perf-mode', 'set-view-cull',
       'set-minimap-toggle', 'set-minimap-state',
@@ -1446,6 +1446,7 @@
 
     // 下拉框
     bindSelect('set-quality-select', 'quality');
+    bindSelect('set-shadow-quality', 'shadowQuality');
     bindSelect('set-minimap-size', 'minimapSize');
     bindSelect('set-theme-select', 'theme');
     bindSelect('set-color-mode', 'colorMode');
@@ -1620,6 +1621,7 @@
     setCheck('set-invert-yaw', s.invertYaw);
     setCheck('set-invert-pitch', s.invertPitch);
     setCheck('set-shadows', s.shadows);
+    setValue('set-shadow-quality', s.shadowQuality || 'standard');
     setCheck('set-fog', s.fog);
     setCheck('set-minimap-toggle', s.minimap);
     setCheck('set-minimap-coins', s.minimapCoins);

@@ -471,14 +471,23 @@
 
     // 1) 沿路径的高亮光带（用一系列扁平圆角四边形/圆盘拼合）
     var y = 0.06;
+    /* 浅色模式适配（2026-11-27）：光带原本是 AdditiveBlending + 亮青色，
+       在浅色地板（#eef2f7）上会被"加"到接近纯白 —— 整条光带看起来像消失了。
+       浅色模式改用 NormalBlending + 深蓝色，保证亮底上仍然看得清。 */
+    var lightMode = !!(MG.Settings && MG.Settings.get().colorMode === 'light');
+    var pathBlend = lightMode ? THREE.NormalBlending : THREE.AdditiveBlending;
+    // 记下当前路径，切明暗时可以按新模式重建（见 applyColorMode）
+    this._visualPath = worldPath;
     var ringGeo = new THREE.CircleGeometry(0.42, 16);
     var ringMat = new THREE.MeshBasicMaterial({
-      color: 0x62e6ff, transparent: true, opacity: 0.34,
-      depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending
+      color: lightMode ? 0x1f6fd0 : 0x62e6ff,
+      transparent: true, opacity: lightMode ? 0.5 : 0.34,
+      depthWrite: false, side: THREE.DoubleSide, blending: pathBlend
     });
     var lineMat = new THREE.MeshBasicMaterial({
-      color: 0x9ffcff, transparent: true, opacity: 0.22,
-      depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending
+      color: lightMode ? 0x2f86e0 : 0x9ffcff,
+      transparent: true, opacity: lightMode ? 0.55 : 0.22,
+      depthWrite: false, side: THREE.DoubleSide, blending: pathBlend
     });
 
     /* BUG-073（2026-11-20）：圆盘按"世界距离"均匀降采样，而不是每个路径点都放一个。
@@ -555,8 +564,9 @@
     var endRing = new THREE.Mesh(
       new THREE.RingGeometry(0.4, 0.62, 28),
       new THREE.MeshBasicMaterial({
-        color: 0x62e6ff, transparent: true, opacity: 0.5,
-        depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending
+        color: lightMode ? 0x1f6fd0 : 0x62e6ff,
+        transparent: true, opacity: lightMode ? 0.62 : 0.5,
+        depthWrite: false, side: THREE.DoubleSide, blending: pathBlend
       })
     );
     endRing.rotation.x = -Math.PI / 2;
@@ -566,6 +576,18 @@
 
     this.pathGroup = group;
     if (MG.game && MG.game.scene) MG.game.scene.add(group);
+  };
+
+  /**
+   * 明暗模式切换（2026-11-27）：光带的混合方式与配色随明暗变化，
+   * 而材质是在 buildPathVisual() 里一次性建好的。这里按当前设置**重建**一次光带，
+   * 保证"自动寻路途中切主题"也能立刻看到正确观感（不重建也不报错，只是颜色不对）。
+   * @returns {boolean} 是否重建（没有活动光带时返回 false）
+   */
+  Player.prototype.applyColorMode = function () {
+    if (!this._visualPath || !this.pathGroup) return false;
+    this.buildPathVisual(this._visualPath);
+    return true;
   };
 
   Player.prototype.clearPathVisual = function () {
@@ -584,11 +606,14 @@
     }
     this.pathGroup = null;
     this._endRing = null;
+    this._visualPath = null;
   };
 
   /** 每帧更新路径光带（呼吸） */
   Player.prototype.updatePathVisual = function (dt, elapsed) {
     if (!this.pathGroup) return;
+    /* 呼吸只作用于加色混合材质（深色模式的光带）：浅色模式用的是 NormalBlending，
+       透明度已在建材质时定好，这里不再周期性改它（否则会把一条实色带闪成半透明）。 */
     var opacity = 0.30 + Math.sin(elapsed * 3) * 0.08;
     this.pathGroup.traverse(function (o) {
       if (o.material && o.material.transparent && o.material.opacity !== undefined) {

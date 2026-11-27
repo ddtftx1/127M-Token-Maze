@@ -17,6 +17,14 @@
   --text: #e8f2ff;
   --text-dim: #93a7c4;
   --shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
+  /* HUD 芯片（状态条 / 图标按钮 / 指南针 / toast / 小地图锁 等）的半透明底与描边。
+     2026-11-27 起改为变量：原先硬编码 rgba(8,14,24,*) / rgba(120,190,255,*)，
+     浅色模式下会糊成一片深块 —— 现在由 body[data-color-mode="light"] 覆盖。 */
+  --chip-bg: rgba(8, 14, 24, 0.70);        /* HUD 小芯片：stat / icon-btn / compass / minimap */
+  --chip-bg-lock: rgba(8, 14, 24, 0.82);   /* 小地图未解锁的占位层（遮住画布，要更实） */
+  --chip-bg-strong: rgba(8, 14, 24, 0.90); /* toast / 回放条 / 开发者快捷块（压在内容上，要够实） */
+  --chip-border: rgba(120, 190, 255, 0.2);
+  --card-bg: rgba(20, 30, 46, 0.64);       /* 卡片 / 列表项 / 设置分组（菜单与面板内的内容块） */
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-l: env(safe-area-inset-left, 0px);
@@ -69,6 +77,90 @@ body[data-theme="forest"] {
   --theme-floor: #10200f;
   --theme-fog: #071105;
   --theme-sky: #0d1c10;
+}
+
+/* ---------- 明暗模式（2026-11-27） ----------
+   黑色 / 白色是**整体主题的底座**（body[data-color-mode]，对应设置里的 colorMode），
+   上面的科技 / 地牢 / 森林（body[data-theme]）只是**叠加的色彩主题**，只管 --accent 系。
+   本块放在所有主题选择器之后：同特异性下后写的赢，所以浅色 --panel-border 会盖掉
+   主题的深色边框。:root 保持深色默认，旧存档没有 colorMode 字段时就是 dark，观感不变。 */
+body[data-color-mode="light"] {
+  --bg: #e9edf3;
+  --panel-bg: rgba(255, 255, 255, 0.94);
+  --panel-border: rgba(45, 90, 160, 0.28);
+  --text: #1c2430;
+  --text-dim: #5a6a80;
+  --shadow: 0 10px 34px rgba(60, 80, 120, 0.18);
+  --danger: #d63a4a;
+  --chip-bg: rgba(255, 255, 255, 0.80);
+  --chip-bg-lock: rgba(255, 255, 255, 0.90);
+  --chip-bg-strong: rgba(255, 255, 255, 0.95);
+  --chip-border: rgba(45, 90, 160, 0.24);
+  --card-bg: rgba(45, 90, 160, 0.07);
+  /* 强调色在浅色底上必须调深：--accent 大量用作**文字颜色**（记录值 / 标题 / 选中态），
+     深色模式那套亮青 / 亮橙 / 亮绿放到白底上对比度不够（亮青 #35d0ff 在白底几乎看不清）。 */
+  --accent: #1e6fa8;
+  --accent-2: #2a8fbf;
+  --theme-sky: #f2f5f9;   /* 预留端口；3D 背景实际取 js/maze.js THEMES[theme][mode].sky */
+}
+
+/* 浅色 × 主题：色彩主题只贡献强调色，不改明暗底座 */
+body[data-color-mode="light"][data-theme="dungeon"] {
+  --accent: #9a5b12;
+  --accent-2: #b8762a;
+  --panel-border: rgba(154, 91, 18, 0.3);
+}
+body[data-color-mode="light"][data-theme="forest"] {
+  --accent: #2f6b34;
+  --accent-2: #4a8a3a;
+  --panel-border: rgba(47, 107, 52, 0.3);
+}
+
+/* 浅色模式：主按钮在深色强调色底上改用白字（深色模式下是深字配亮渐变底） */
+body[data-color-mode="light"] .primary-btn,
+body[data-color-mode="light"] .mini-btn,
+body[data-color-mode="light"] .action-btn {
+  color: #ffffff;
+}
+
+/* 浅色模式：全屏遮罩（菜单 / 面板背后的径向渐变）换浅色，否则白底上糊一片黑 */
+body[data-color-mode="light"] .screen {
+  background: radial-gradient(circle at 50% 20%, rgba(214, 226, 240, 0.78), rgba(240, 243, 248, 0.96));
+}
+
+/* 浅色模式：摇杆底座换浅色 */
+body[data-color-mode="light"] .joystick-base {
+  background: radial-gradient(circle, rgba(45, 90, 160, 0.16), var(--chip-bg));
+}
+
+/* 浅色模式：金色点缀文字（锁提示 / 价格 / 奖牌 / 标签）调深，保证白底上可读 */
+body[data-color-mode="light"] .minimap-lock-hint,
+body[data-color-mode="light"] .setting-lock,
+body[data-color-mode="light"] .rk-rank.gold,
+body[data-color-mode="light"] .shop-meta,
+body[data-color-mode="light"] .shop-price,
+body[data-color-mode="light"] .dev-tag,
+body[data-color-mode="light"] .dev-log-item.is-warn .dev-log-lv {
+  color: #a8741a;
+}
+
+/* 浅色模式：最大化地图画布底与缩放徽标换浅色 */
+body[data-color-mode="light"] #map-full-canvas {
+  background: rgba(250, 252, 255, 0.95);
+}
+body[data-color-mode="light"] .map-full-zoom {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+/* 浅色模式：开发者面板里的深色输入框 / 代码块换浅色底 */
+body[data-color-mode="light"] .dev-input,
+body[data-color-mode="light"] .dev-select,
+body[data-color-mode="light"] .dev-textarea {
+  background: rgba(45, 90, 160, 0.07);
+}
+body[data-color-mode="light"] .dev-pre,
+body[data-color-mode="light"] .dev-icon-strip {
+  background: rgba(45, 90, 160, 0.07);
 }
 
 /* ---------- 基础重置 ---------- */
@@ -301,7 +393,13 @@ html, body {
 /* 主菜单列容器：默认（竖屏 / 桌面端）就是普通单列区块，
    逐个子元素仍按原顺序纵向堆叠，视觉与重构前完全一致；
    只有文件末尾的「手机横屏」媒体查询才会把它改成两列网格。 */
-.menu-hero { display: block; }
+/* 主菜单标题区：全屏按钮绝对定位在右上角（2026-11-27 主界面可开关全屏） */
+.menu-hero { display: block; position: relative; }
+.menu-hero #btn-fullscreen-menu {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
 .menu-grid { display: block; }
 .menu-col { display: block; }
 
@@ -323,8 +421,8 @@ html, body {
   text-align: left;
   padding: 14px 16px;
   border-radius: 14px;
-  border: 1.5px solid rgba(120, 190, 255, 0.18);
-  background: rgba(20, 30, 46, 0.72);
+  border: 1.5px solid var(--chip-border);
+  background: var(--card-bg);
   color: var(--text);
   font-family: inherit;
   transition: all 0.18s ease;
@@ -351,7 +449,7 @@ html, body {
   min-width: 0;
   padding: 12px 14px;
   border-radius: 12px;
-  border: 1.5px solid rgba(120, 190, 255, 0.22);
+  border: 1.5px solid var(--chip-border);
   background: rgba(10, 16, 26, 0.9);
   color: var(--text);
   font-size: 15px;
@@ -371,7 +469,7 @@ html, body {
   align-items: center;
   padding: 9px 12px;
   border-radius: 10px;
-  background: rgba(20, 30, 46, 0.6);
+  background: var(--card-bg);
   font-size: 14px;
   color: var(--text-dim);
 }
@@ -424,8 +522,8 @@ html, body {
   font-size: 16px;
   font-weight: 600;
   color: var(--text);
-  background: rgba(30, 44, 66, 0.9);
-  border: 1.5px solid rgba(120, 190, 255, 0.22);
+  background: var(--mini-bg, rgba(30, 44, 66, 0.9));
+  border: 1.5px solid var(--chip-border);
   min-height: 52px;
 }
 
@@ -434,12 +532,14 @@ html, body {
   border-radius: 12px;
   font-size: 14px;
   color: var(--text);
-  background: rgba(30, 44, 66, 0.9);
-  border: 1.5px solid rgba(120, 190, 255, 0.2);
+  background: var(--mini-bg, rgba(30, 44, 66, 0.9));
+  border: 1.5px solid var(--chip-border);
   min-height: 44px;
   white-space: nowrap;
 }
 .mini-btn.wide { width: 100%; margin-top: 10px; }
+/* 浅色模式：次级按钮底换浅（深色模式保持原深蓝灰块） */
+body[data-color-mode="light"] { --mini-bg: rgba(255, 255, 255, 0.85); }
 
 .menu-vertical { display: flex; flex-direction: column; gap: 12px; }
 
@@ -448,7 +548,7 @@ html, body {
   width: 100%;
   height: 8px;
   border-radius: 6px;
-  background: rgba(120, 190, 255, 0.15);
+  background: var(--chip-border);
   overflow: hidden;
   margin: 10px 0 12px;
 }
@@ -499,8 +599,8 @@ html, body {
   min-width: 62px;
   padding: 6px 10px;
   border-radius: 11px;
-  background: rgba(8, 14, 24, 0.66);
-  border: 1px solid rgba(120, 190, 255, 0.16);
+  background: var(--chip-bg);
+  border: 1px solid var(--chip-border);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
 }
@@ -524,8 +624,8 @@ html, body {
   border-radius: 12px;
   font-size: 19px;
   color: var(--text);
-  background: rgba(8, 14, 24, 0.7);
-  border: 1px solid rgba(120, 190, 255, 0.18);
+  background: var(--chip-bg);
+  border: 1px solid var(--chip-border);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   display: flex;
@@ -559,8 +659,8 @@ html, body {
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  background: rgba(8, 14, 24, 0.66);
-  border: 1px solid rgba(120, 190, 255, 0.2);
+  background: var(--chip-bg);
+  border: 1px solid var(--chip-border);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -609,8 +709,8 @@ html, body {
   width: 100%;
   height: 100%;
   border-radius: 14px;
-  background: rgba(8, 14, 24, 0.72);
-  border: 1px solid rgba(120, 190, 255, 0.2);
+  background: var(--chip-bg);
+  border: 1px solid var(--chip-border);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
 }
@@ -630,8 +730,8 @@ html, body {
   gap: 4px;
   padding: 8px;
   text-align: center;
-  background: rgba(8, 14, 24, 0.82);
-  border: 1px dashed rgba(120, 190, 255, 0.28);
+  background: var(--chip-bg-lock);
+  border: 1px dashed var(--chip-border);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   pointer-events: none;
@@ -715,7 +815,7 @@ html, body {
   height: 100%;
   border-radius: 16px;
   background: rgba(6, 10, 18, 0.92);
-  border: 1px solid rgba(120, 190, 255, 0.3);
+  border: 1px solid var(--chip-border);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
 }
@@ -729,7 +829,7 @@ html, body {
   right: 8px;
   z-index: 1;
   font-size: 17px;
-  border-color: rgba(120, 190, 255, 0.4);
+  border-color: var(--chip-border);
   /* 关闭按钮在可拖动的地图本体内部：覆盖父级的 cursor:grab，否则看着像"能拖"却点得着 */
   cursor: pointer;
 }
@@ -750,7 +850,7 @@ html, body {
   line-height: 1.5;
   color: rgba(210, 235, 255, 0.92);
   background: rgba(6, 10, 18, 0.62);
-  border: 1px solid rgba(120, 190, 255, 0.28);
+  border: 1px solid var(--chip-border);
   pointer-events: none;
 }
 
@@ -772,8 +872,8 @@ html, body {
   bottom: 0;
   left: 0;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(30, 48, 72, 0.55), rgba(8, 14, 24, 0.7));
-  border: 2px solid rgba(120, 190, 255, 0.24);
+  background: radial-gradient(circle, rgba(30, 48, 72, 0.55), var(--chip-bg));
+  border: 2px solid var(--chip-border);
 }
 .joystick-knob {
   position: absolute;
@@ -812,6 +912,7 @@ html, body {
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   box-shadow: 0 6px 20px rgba(53, 208, 255, 0.3);
 }
+body[data-color-mode="light"] .action-btn { box-shadow: 0 6px 20px rgba(45, 90, 160, 0.22); }
 .action-btn.danger {
   color: #fff;
   background: linear-gradient(135deg, #ff5d6c, #ff8a5c);
@@ -831,8 +932,8 @@ html, body {
   max-width: 80vw;
   padding: 10px 18px;
   border-radius: 12px;
-  background: rgba(8, 14, 24, 0.92);
-  border: 1px solid rgba(120, 190, 255, 0.25);
+  background: var(--chip-bg-strong);
+  border: 1px solid var(--chip-border);
   color: var(--text);
   font-size: 14px;
   text-align: center;
@@ -861,8 +962,8 @@ html, body {
   margin-bottom: 16px;
   padding: 12px;
   border-radius: 14px;
-  background: rgba(20, 30, 46, 0.5);
-  border: 1px solid rgba(120, 190, 255, 0.12);
+  background: var(--card-bg);
+  border: 1px solid var(--chip-border);
 }
 .setting-group-title {
   font-size: 13px;
@@ -907,7 +1008,7 @@ html, body {
   width: 100%;
   height: 6px;
   border-radius: 4px;
-  background: rgba(120, 190, 255, 0.2);
+  background: var(--chip-border);
   outline: none;
   touch-action: manipulation;
 }
@@ -938,7 +1039,7 @@ html, body {
   width: 54px;
   height: 30px;
   border-radius: 16px;
-  background: rgba(120, 190, 255, 0.22);
+  background: var(--chip-border);
   position: relative;
   cursor: pointer;
   transition: background 0.2s ease;
@@ -983,7 +1084,7 @@ html, body {
   border-radius: 10px;
   background: rgba(10, 16, 26, 0.9);
   color: var(--text);
-  border: 1.5px solid rgba(120, 190, 255, 0.22);
+  border: 1.5px solid var(--chip-border);
   font-size: 14px;
   font-family: inherit;
   min-height: 44px;
@@ -1030,7 +1131,7 @@ html, body {
   justify-content: space-between;
   padding: 10px 14px;
   border-radius: 11px;
-  background: rgba(20, 30, 46, 0.6);
+  background: var(--card-bg);
   font-size: 14px;
 }
 .win-stats li span { color: var(--text-dim); }
@@ -1064,8 +1165,8 @@ html, body {
   font-weight: 600;
   font-family: inherit;
   color: var(--text);
-  background: rgba(20, 30, 46, 0.72);
-  border: 1.5px solid rgba(120, 190, 255, 0.18);
+  background: var(--card-bg);
+  border: 1.5px solid var(--chip-border);
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -1146,8 +1247,8 @@ html, body {
   gap: 8px;
   padding: 8px 12px;
   border-radius: 14px;
-  background: rgba(8, 14, 24, 0.88);
-  border: 1px solid rgba(120, 190, 255, 0.28);
+  background: var(--chip-bg-strong);
+  border: 1px solid var(--chip-border);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   z-index: 45;
@@ -1200,8 +1301,8 @@ html, body {
   gap: 10px;
   padding: 12px;
   border-radius: 14px;
-  background: rgba(20, 30, 46, 0.66);
-  border: 1px solid rgba(120, 190, 255, 0.16);
+  background: var(--card-bg);
+  border: 1px solid var(--chip-border);
 }
 .shop-icon {
   flex: 0 0 auto;
@@ -1257,8 +1358,8 @@ html, body {
   gap: 10px;
   padding: 10px 12px;
   border-radius: 12px;
-  background: rgba(20, 30, 46, 0.62);
-  border: 1px solid rgba(120, 190, 255, 0.14);
+  background: var(--card-bg);
+  border: 1px solid var(--chip-border);
 }
 .item-icon { flex: 0 0 auto; font-size: 22px; }
 .item-name { flex: 1; min-width: 0; font-size: 14px; }
@@ -1957,7 +2058,7 @@ body[data-colorblind="1"] .item-count {
   display: flex;
   justify-content: space-between;
   padding: 3px 0;
-  border-bottom: 1px dashed rgba(120, 190, 255, 0.14);
+  border-bottom: 1px dashed var(--chip-border);
   font-size: 12px;
 }
 .dev-kv-k { color: var(--text-dim); }
@@ -1986,7 +2087,7 @@ body[data-colorblind="1"] .item-count {
 .dev-mono { font-family: monospace; font-size: 12px; color: var(--text-dim); }
 
 .dev-details {
-  border: 1px solid rgba(120, 190, 255, 0.14);
+  border: 1px solid var(--chip-border);
   border-radius: 9px;
   padding: 6px 9px;
   margin-bottom: 6px;
@@ -2031,7 +2132,7 @@ body[data-colorblind="1"] .item-count {
   margin: 4px;
   padding: 6px 3px;
   border-radius: 10px;
-  border: 1px solid rgba(120, 190, 255, 0.16);
+  border: 1px solid var(--chip-border);
   background: rgba(255, 255, 255, 0.03);
   display: flex;
   flex-direction: column;
@@ -2072,7 +2173,7 @@ body[data-colorblind="1"] .item-count {
   display: flex;
   align-items: flex-start;
   padding: 3px 0;
-  border-bottom: 1px dashed rgba(120, 190, 255, 0.12);
+  border-bottom: 1px dashed var(--chip-border);
   font-family: monospace;
   font-size: 11px;
   line-height: 1.5;
@@ -2369,7 +2470,7 @@ body.sim-legacy-3 .icon-btn { opacity: 0.75; }
   padding: 0;
   border-radius: 11px;
   border: 1.5px solid var(--accent);
-  background: rgba(8, 14, 24, 0.9);
+  background: var(--chip-bg-strong);
   color: var(--accent);
   font-size: 24px;             /* 内联 SVG 是 1em 见方 → 图标 24×24 */
   display: flex;

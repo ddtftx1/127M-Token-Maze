@@ -42,7 +42,12 @@
     minimapSize: 'auto',  // 小地图大小（BUG-062）：auto=按屏幕比例 | small | medium | large
     volume: 0.6,          // 音量 0~1
     sfx: true,            // 音效开关
-    theme: 'tech',        // 主题 tech | dungeon | forest
+    theme: 'tech',        // 色彩主题（叠加在明暗模式之上）：tech | dungeon | forest
+    /* 明暗基础模式（2026-11-27 用户口径）：黑色 / 白色是**整体主题**的底座，
+       theme（科技/地牢/森林）只是叠加在上面的色彩主题。
+       - dark  = 现有深色底（默认，与历史版本观感完全一致，旧存档缺该字段时走它，无需迁移）
+       - light = 浅色底（CSS 的 body[data-color-mode] + 3D 场景的 THEMES[theme].light 两处一起生效） */
+    colorMode: 'dark',    // 明暗模式：dark（黑）| light（白）
     colorblind: false,    // 色盲友好模式
     ghostMode: 'ask',     // 幽灵对手：ask=询问 | always=总是启用 | never=从不启用
     autoPerformance: true, // 自动性能适配（低端机自动降画质）
@@ -120,6 +125,8 @@
     if (typeof data.volume === 'number' && isFinite(data.volume)) settings.volume = clamp(data.volume, 0, 1);
     if (typeof data.sfx === 'boolean') settings.sfx = data.sfx;
     if (['tech', 'dungeon', 'forest'].indexOf(data.theme) >= 0) settings.theme = data.theme;
+    // 明暗模式：只接受合法枚举；旧存档没有该字段时保持默认 dark（深色），观感与改动前完全一致
+    if (['dark', 'light'].indexOf(data.colorMode) >= 0) settings.colorMode = data.colorMode;
     if (typeof data.colorblind === 'boolean') settings.colorblind = data.colorblind;
     // 幽灵对手：仅接受合法枚举值
     if (['ask', 'always', 'never'].indexOf(data.ghostMode) >= 0) settings.ghostMode = data.ghostMode;

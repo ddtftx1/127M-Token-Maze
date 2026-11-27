@@ -109,7 +109,9 @@
     bindContextLoss(canvas);
 
     var scene = new THREE.Scene();
-    scene.background = new THREE.Color(MG.Maze.THEMES[settings.theme].sky);
+    /* 2026-11-27：取 3D 配色统一走 themeColors(色彩主题, 明暗模式)，
+       直接读 THEMES[theme] 会漏掉第二层、切明暗时背景不变色。 */
+    scene.background = new THREE.Color(MG.Maze.themeColors(settings.theme, settings.colorMode).sky);
 
     var camera = new THREE.PerspectiveCamera(
       settings.fov,
@@ -157,6 +159,17 @@
   }
 
   /**
+   * 明暗模式的灯光强度系数（2026-11-27）。
+   * 深色模式靠"多盏灯把暗材质照亮"来保证可见（半球 1.2 + 太阳 1.1 + 随身灯 1.4）；
+   * 浅色模式的材质本身已经很亮（地板 #eef2f7），再用同样强度会过曝成一片白墙，
+   * 阴影与墙砖纹理全糊掉。所以浅色模式统一乘一个 <1 的系数。
+   */
+  var LIGHT_SCALE_LIGHT = 0.62;
+  function lightScale(settings) {
+    return (settings && settings.colorMode === 'light') ? LIGHT_SCALE_LIGHT : 1;
+  }
+
+  /**
    * 画质相关的光照档位（BUG-033）。
    * setupLights() 只在初始化时跑一次，切画质时太阳强度与阴影贴图尺寸要在这里补。
    * 阴影贴图一旦分配，尺寸就固定了：必须丢弃 map，让下一次渲染按新尺寸重新分配。
@@ -164,7 +177,7 @@
   function applyQualityToSun(settings) {
     if (!Game.sun) return;
     var low = settings.quality === 'low';
-    Game.sun.intensity = low ? 0.7 : 1.1;
+    Game.sun.intensity = (low ? 0.7 : 1.1) * lightScale(settings);
     var size = low ? 512 : 1024;
     if (Game.sun.shadow.mapSize.width !== size || Game.sun.shadow.mapSize.height !== size) {
       Game.sun.shadow.mapSize.width = size;
@@ -486,16 +499,19 @@
 
   /** 灯光 */
   function setupLights(scene, settings) {
-    var theme = MG.Maze.THEMES[settings.theme];
+    var theme = MG.Maze.themeColors(settings.theme, settings.colorMode);
+
+    // 明暗模式决定整体亮度规模（浅色材质本来就亮，同强度会过曝 —— 见 lightScale）
+    var scale = lightScale(settings);
 
     // 环境/半球光（保证整体可见）—— 地面反射色随主题变化（theme.ground）
-    var hemi = new THREE.HemisphereLight(theme.light, theme.ground, 1.2);
+    var hemi = new THREE.HemisphereLight(theme.light, theme.ground, 1.2 * scale);
     hemi.position.set(0, 50, 0);
     scene.add(hemi);
     Game.hemi = hemi;
 
     // 平行光：提供方向感与阴影（强度提升，配合整体亮度）
-    var sun = new THREE.DirectionalLight(0xffffff, settings.quality === 'low' ? 0.7 : 1.1);
+    var sun = new THREE.DirectionalLight(0xffffff, (settings.quality === 'low' ? 0.7 : 1.1) * scale);
     sun.position.set(30, 60, 20);
     sun.castShadow = !!settings.shadows;
     var s = 60;
@@ -513,7 +529,7 @@
     Game.sun = sun;
 
     // 玩家随身小灯（强度与范围加大，起到实际照明作用）
-    var torch = new THREE.PointLight(theme.light, 1.4, 25, 2);
+    var torch = new THREE.PointLight(theme.light, 1.4 * scale, 25, 2);
     scene.add(torch);
     Game.torch = torch;
 
@@ -527,14 +543,14 @@
       // 菜单状态：不显示雾，但背景要用当前主题的 sky 色
       // （否则在主菜单切主题时背景永远停在初始主题色）
       scene.fog = null;
-      var menuTheme = MG.Maze.THEMES[settings.theme];
+      var menuTheme = MG.Maze.themeColors(settings.theme, settings.colorMode);
       if (menuTheme && scene.background && scene.background.setHex) {
         scene.background.setHex(menuTheme.sky);
       }
       return;
     }
     if (settings.fog) {
-      var color = MG.Maze.THEMES[settings.theme].fog;
+      var color = MG.Maze.themeColors(settings.theme, settings.colorMode).fog;
       scene.fog = new THREE.FogExp2(color, Game.diff.fogDensity);
       if (scene.background && scene.background.setHex) scene.background.setHex(color);
     } else {
@@ -886,7 +902,7 @@
 
   /** 按主题刷新灯光颜色 */
   function applyLightsForTheme(settings) {
-    var theme = MG.Maze.THEMES[settings.theme];
+    var theme = MG.Maze.themeColors(settings.theme, settings.colorMode);
     if (Game.hemi) {
       Game.hemi.color.setHex(theme.light);
       // 半球光的地面反射色随主题更新，避免地牢/森林下地面反射仍偏蓝黑
@@ -895,6 +911,13 @@
     if (Game.torch) {
       Game.torch.color.setHex(theme.light);
     }
+    /* 切明暗必须重算强度：只换颜色的话，深色→浅色会保留 1.4 的随身灯强度（过曝），
+       浅色→深色又会保留弱光（整张图偏暗）。太阳的强度口径在 applyQualityToSun 里
+       （它同时管阴影贴图尺寸），这里一并调一次。 */
+    var scale = lightScale(settings);
+    if (Game.hemi) Game.hemi.intensity = 1.2 * scale;
+    if (Game.torch) Game.torch.intensity = 1.4 * scale;
+    applyQualityToSun(settings);
     // 太阳光颜色跟随主题（首次仍是白色，切换主题后更新）
     if (Game.sun) {
       Game.sun.color.setHex(SUN_COLORS[settings.theme] || SUN_COLORS.tech);
@@ -1309,7 +1332,7 @@
     // 清空关卡遗留的雾效与背景，避免旧关卡雾色透出到菜单（背景还原为当前主题 sky 色）
     if (Game.scene) {
       Game.scene.fog = null;
-      var menuTheme = MG.Maze.THEMES[MG.Settings.get().theme];
+      var menuTheme = MG.Maze.themeColors(MG.Settings.get().theme, MG.Settings.get().colorMode);
       if (menuTheme && Game.scene.background && Game.scene.background.setHex) {
         Game.scene.background.setHex(menuTheme.sky);
       }
@@ -1974,16 +1997,24 @@
       Game.camera.updateProjectionMatrix();
     }
 
-    // 雾效 / 主题
-    if (evt.key === 'fog' || evt.key === 'theme' || evt.reset) {
+    // 雾效 / 主题 / 明暗模式（colorMode 与 theme 走同一条链：雾色、背景、灯光都取自配色板）
+    if (evt.key === 'fog' || evt.key === 'theme' || evt.key === 'colorMode' || evt.reset) {
       applyFog(Game.scene, settings);
       applyLightsForTheme(settings);
     }
 
     // 主题：3D 场景的墙体 / 地板 / 天花板材质颜色也要跟着换（否则会一半科技风一半地牢风）
-    if (evt.key === 'theme' || evt.reset) {
+    // colorMode 变化同样走这里：applyTheme 内部会按 (themeName, colorMode) 重取配色板
+    if (evt.key === 'theme' || evt.key === 'colorMode' || evt.reset) {
       if (Game.mazeView && typeof Game.mazeView.applyTheme === 'function') {
-        Game.mazeView.applyTheme(settings.theme);
+        Game.mazeView.applyTheme(settings.theme, settings.colorMode);
+      }
+      /* 自动寻路的光带材质是建好就固定的（混合方式随明暗切换），
+         这里让玩家按新配色重建一次 —— 寻路途中切黑/白也能立刻看对。 */
+      if (evt.key === 'colorMode' || evt.reset) {
+        if (Game.player && typeof Game.player.applyColorMode === 'function') {
+          Game.player.applyColorMode();
+        }
       }
     }
 
@@ -2079,8 +2110,8 @@
       if (MG.Audio) MG.Audio.syncVolume();
     }
 
-    // 主题（DOM）
-    if (evt.key === 'theme' || evt.key === 'colorblind' || evt.reset) {
+    // 主题（DOM）：明暗模式与色彩主题都写进 body 的 data 属性，CSS 变量据此联动
+    if (evt.key === 'theme' || evt.key === 'colorMode' || evt.key === 'colorblind' || evt.reset) {
       MG.UI.applyThemeToBody();
     }
 

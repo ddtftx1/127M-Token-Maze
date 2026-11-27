@@ -658,9 +658,19 @@
    * ③ 视觉
    * ---------------------------------------------------------- */
   function themeRow() {
-    var cur = MG.Settings ? MG.Settings.get().theme : 'tech';
+    var s = MG.Settings ? MG.Settings.get() : {};
+    var cur = s.theme || 'tech';
+    var curMode = s.colorMode || 'dark';
+    /* 明暗模式（黑/白）是底座，色彩主题叠加在它上面 —— 2026-11-27 */
+    var modes = [['dark', '黑色'], ['light', '白色']];
+    var out = '<div class="dev-row"><label>明暗</label>';
+    for (var m = 0; m < modes.length; m++) {
+      out += '<button class="dev-btn' + (curMode === modes[m][0] ? ' is-active' : '') + '"' +
+        ' data-act="set-setting" data-arg="colorMode:' + modes[m][0] + '">' + modes[m][1] + '</button>';
+    }
+    out += '</div>';
     var themes = [['tech', '科技'], ['dungeon', '地牢'], ['forest', '森林']];
-    var out = '<div class="dev-row"><label>主题</label>';
+    out += '<div class="dev-row"><label>主题</label>';
     for (var i = 0; i < themes.length; i++) {
       out += '<button class="dev-btn' + (cur === themes[i][0] ? ' is-active' : '') + '"' +
         ' data-act="set-setting" data-arg="theme:' + themes[i][0] + '">' + themes[i][1] + '</button>';

@@ -232,7 +232,7 @@
       'main-menu', 'diff-list', 'seed-input', 'btn-seed-random', 'btn-seed-copy', 'btn-daily',
       'best-records', 'achievements-list', 'btn-start', 'btn-settings-menu', 'btn-ranking-menu', 'btn-shop',
       'hud', 'stat-time', 'stat-steps', 'stat-diff', 'stat-dist', 'stat-dist-wrap', 'stat-coins', 'stat-wallet',
-      'btn-minimap', 'btn-fullscreen', 'btn-settings-hud', 'btn-pause',
+      'btn-minimap', 'btn-fullscreen', 'btn-fullscreen-menu', 'btn-settings-hud', 'btn-pause',
       'compass-arrow', 'compass-dist', 'minimap', 'minimap-lock', 'minimap-lock-hint',
       // 最大化地图（M2/M3）：与 #hud 平级的独立层 + 小地图外框（点它 = 打开最大化）
       'minimap-wrap', 'map-full', 'map-full-inner', 'map-full-canvas', 'btn-map-full-close',
@@ -246,7 +246,7 @@
       'set-perf-mode', 'set-view-cull',
       'set-minimap-toggle', 'set-minimap-state',
       'set-minimap-coins', 'set-minimap-size', 'set-minimap-size-state',
-      'set-theme-select', 'set-colorblind', 'set-volume', 'val-volume', 'set-sfx', 'set-ghost-select',
+      'set-theme-select', 'set-color-mode', 'set-colorblind', 'set-volume', 'val-volume', 'set-sfx', 'set-ghost-select',
       'btn-settings-reset', 'btn-settings-back',
       'win-screen', 'win-newrecord', 'win-time', 'win-steps',
       'win-diff', 'win-autopath', 'win-coins', 'win-best', 'btn-play-again', 'btn-win-menu',
@@ -649,6 +649,14 @@
     }
     if (el['btn-fullscreen']) {
       el['btn-fullscreen'].addEventListener('click', function () {
+        playClick();
+        toggleFullscreen();
+      });
+    }
+    /* 主菜单的全屏按钮（2026-11-27）：与 HUD 里的 #btn-fullscreen 共用同一个
+       toggleFullscreen()，行为完全一致（进/出全屏、失败 toast、900ms 兜底）。 */
+    if (el['btn-fullscreen-menu']) {
+      el['btn-fullscreen-menu'].addEventListener('click', function () {
         playClick();
         toggleFullscreen();
       });
@@ -1437,6 +1445,7 @@
     bindSelect('set-quality-select', 'quality');
     bindSelect('set-minimap-size', 'minimapSize');
     bindSelect('set-theme-select', 'theme');
+    bindSelect('set-color-mode', 'colorMode');
     bindSelect('set-ghost-select', 'ghostMode');
 
     // 重置
@@ -1515,6 +1524,7 @@
     setValue('set-minimap-size', s.minimapSize || 'auto');
     applyMinimapSizeToBody();
     setValue('set-theme-select', s.theme);
+    setValue('set-color-mode', s.colorMode || 'dark');
     setValue('set-ghost-select', s.ghostMode);
 
     // 小地图开关：未找到地图道具时置灰（标注"未解锁"）
@@ -1532,14 +1542,28 @@
     if (el[inputId]) el[inputId].value = v;
   }
 
-  /** 应用主题到 body（CSS 变量联动） */
+  /** 应用主题到 body（CSS 变量联动）
+   *  2026-11-27：拆成两层 —— body[data-color-mode] 是明暗底座（黑/白），
+   *  body[data-theme] 是叠加在上面的色彩主题（科技/地牢/森林）。
+   *  两者都写，顺序无关（CSS 里浅色块写在主题块之后，同特异性下后者赢）。 */
   function applyThemeToBody() {
     var s = S.get();
     document.body.dataset.theme = s.theme || 'tech';
+    document.body.dataset.colorMode = (s.colorMode === 'light') ? 'light' : 'dark';
     if (s.colorblind) document.body.dataset.colorblind = '1';
     else delete document.body.dataset.colorblind;
-    // 主题 / 色盲配色变化会影响小地图静态内容，立即失效缓存
+    // 主题 / 明暗 / 色盲配色变化会影响小地图静态内容，立即失效缓存
     invalidateMinimapCache();
+    /* 移动端浏览器地址栏 / 状态栏的配色（<meta name="theme-color">）也跟着明暗走：
+       深色底时它是近黑，浅色模式下如果还留着近黑，切到白色主题后浏览器外壳会突兀。 */
+    try {
+      var palette = (MG.Maze && typeof MG.Maze.themeColors === 'function')
+        ? MG.Maze.themeColors(s.theme || 'tech', s.colorMode) : null;
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (palette && meta && typeof palette.sky === 'number') {
+        meta.setAttribute('content', '#' + ('000000' + palette.sky.toString(16)).slice(-6));
+      }
+    } catch (e) { /* 忽略：老内核/无 meta 时不影响主体功能 */ }
   }
 
   /* ------------------------------------------------------------
@@ -1756,6 +1780,37 @@
    * ---------------------------------------------------------- */
 
   /**
+   * 小地图底色板（2026-11-27）：明暗模式不同，底板与通道/墙体/边框的对比色也要换。
+   * 为什么不能只靠 CSS：小地图画在 canvas 上，颜色是 JS 里写死的 RGBA，
+   * 浅色底上继续用 rgba(6,10,18,0.85) 就是一块黑方块；白色玩家描边也会消失。
+   * 金币 / 起点 / 终点 / 玩家这些"标记色"（橙、黄、绿、蓝、紫）在两种底色上都够亮，
+   * 只有玩家描边（白）与路径线需要在浅色底上加深。
+   * @param {Object} settings 当前设置（读 colorMode）
+   * @returns {{bg,corridor,wall,border,playerStroke,path}}
+   */
+  function minimapPalette(settings) {
+    var light = !!(settings && settings.colorMode === 'light');
+    if (light) {
+      return {
+        bg: 'rgba(250,252,255,0.94)',
+        corridor: 'rgba(126,166,214,0.55)',
+        wall: 'rgba(58,88,132,0.22)',
+        border: 'rgba(45,90,160,0.38)',
+        playerStroke: '#1c2430',
+        path: 'rgba(30,110,190,0.9)'
+      };
+    }
+    return {
+      bg: 'rgba(6,10,18,0.85)',
+      corridor: 'rgba(60,110,160,0.45)',
+      wall: 'rgba(120,180,240,0.18)',
+      border: 'rgba(120,190,255,0.35)',
+      playerStroke: '#ffffff',
+      path: 'rgba(98,230,255,0.85)'
+    };
+  }
+
+  /**
    * 绘制小地图的"相对静态"内容到离屏缓存：
    * 背景 + 已探索通路 + 已探索墙 + 金币 + 起点
    * （终点呼吸光 / 玩家 / 寻路路径 / 边框属于动态内容，由 drawMinimap 每次绘制）
@@ -1769,8 +1824,9 @@
 
     ctx.setTransform(mapCacheDpr, 0, 0, mapCacheDpr, 0, 0);
     ctx.clearRect(0, 0, mapSize, mapSize);
-    // 背景
-    ctx.fillStyle = 'rgba(6,10,18,0.85)';
+    // 背景（明暗模式不同底色，见 minimapPalette）
+    var pal = minimapPalette(settings);
+    ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, mapSize, mapSize);
 
     /* ---------- 大迷宫降噪（2026-11-15，难度体系重构配套） ----------
@@ -1798,11 +1854,11 @@
     }
 
     // 已探索通路
-    ctx.fillStyle = 'rgba(60,110,160,0.45)';
+    ctx.fillStyle = pal.corridor;
     fillLayer(0);
 
-    // 探索到的墙体（用稍亮的颜色画出边界感）
-    ctx.fillStyle = 'rgba(120,180,240,0.18)';
+    // 探索到的墙体（与通路拉开对比，深浅两套底各有一套值）
+    ctx.fillStyle = pal.wall;
     fillLayer(1);
 
     // 金币：默认只显示已探索区域的实心点；
@@ -1884,6 +1940,8 @@
     var cb = !!settings.colorblind; // 色盲友好模式：颜色 + 形状双编码
     var size = maze.size;
     var cellPx = mapSize / size;
+    // 动态层配色（玩家描边 / 寻路路径 / 边框）同样随明暗模式切换
+    var palDyn = minimapPalette(settings);
 
     /* 记下本次绘制参数：最大化地图在"打开的那一刻"（还没等到下一次 120ms 节流）需要它补画一帧，
        否则会先闪一下空白。只在同一局内使用 —— 见 drawMapFullFromLastArgs() 的对象身份校验。 */
@@ -1903,9 +1961,11 @@
        把它留在条件里只会让行走时白做整层重绘（实测与说明见文件头 mapCacheCanvas 注释）。 */
     var remainCoins = (typeof mazeView.remainCoins === 'function') ? mazeView.remainCoins() : 0;
     var mapFoundFlag = (MG.game && MG.game.mapFound) ? 1 : 0;
-    var signature = size + '|' + (settings.theme || '') + '|' + (cb ? 1 : 0) + '|' +
-      (settings.minimapCoins ? 1 : 0) + '|' + mapSize + '|' + remainCoins + '|' +
-      exploredCount + '|' + mapFoundFlag;
+    /* 签名里必须带明暗模式（2026-11-27）：底色/通路/墙体/边框四色都随 colorMode 变，
+       不带它的话在设置里切黑/白，小地图会继续用上一种底色的缓存。 */
+    var signature = size + '|' + (settings.theme || '') + '|' + (settings.colorMode || 'dark') +
+      '|' + (cb ? 1 : 0) + '|' + (settings.minimapCoins ? 1 : 0) + '|' + mapSize + '|' +
+      remainCoins + '|' + exploredCount + '|' + mapFoundFlag;
     if (signature !== mapCacheSignature) {
       mapCacheSignature = signature;
       mapCacheDirty = true;
@@ -2015,7 +2075,7 @@
       // 色盲：橙色三角 + 白色粗描边，尖端再补一个小箭头强调朝向
       mapCtx.fillStyle = '#ff9f40';
       mapCtx.fill();
-      mapCtx.strokeStyle = '#ffffff';
+      mapCtx.strokeStyle = palDyn.playerStroke;
       mapCtx.lineWidth = Math.max(1.5, cellPx * 0.16);
       mapCtx.stroke();
       mapCtx.beginPath();
@@ -2023,7 +2083,7 @@
       mapCtx.lineTo(-mk * 0.16, -mk * 0.66);
       mapCtx.lineTo(mk * 0.16, -mk * 0.66);
       mapCtx.closePath();
-      mapCtx.fillStyle = '#ffffff';
+      mapCtx.fillStyle = palDyn.playerStroke;
       mapCtx.fill();
     } else {
       mapCtx.fillStyle = '#35d0ff';
@@ -2033,7 +2093,7 @@
 
     // 自动寻路路径（若存在）
     if (player.autoPath && player.autoPath.length > 1) {
-      mapCtx.strokeStyle = cb ? '#ffe066' : 'rgba(98,230,255,0.85)';
+      mapCtx.strokeStyle = cb ? '#ffe066' : palDyn.path;
       mapCtx.lineWidth = Math.max(1.5, cellPx * 0.25);
       mapCtx.beginPath();
       var half = (size * MG.Maze.CELL) / 2;
@@ -2050,7 +2110,7 @@
     }
 
     // 边框
-    mapCtx.strokeStyle = 'rgba(120,190,255,0.35)';
+    mapCtx.strokeStyle = palDyn.border;
     mapCtx.lineWidth = 2;
     mapCtx.strokeRect(1, 1, mapSize - 2, mapSize - 2);
   }

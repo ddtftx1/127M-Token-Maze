@@ -464,12 +464,53 @@
    * 三维场景构建
    * ========================================================== */
 
-  /** 主题颜色配置（与 CSS 主题联动）；sky=无雾时的背景色，ground=半球光地面反射色 */
+  /** 主题颜色配置（与 CSS 联动）—— 2026-11-27 起改为双层结构：
+   *   THEMES[色彩主题][明暗模式] = 一份 3D 配色板。
+   *   - 第一层 key 是「色彩主题」（tech 科技 / dungeon 地牢 / forest 森林），与设置里的
+   *     settings.theme 一一对应，叠加在明暗基础之上；
+   *   - 第二层 key 是「明暗模式」（dark 黑 / light 白），与 settings.colorMode 一一对应，
+   *     决定整体是深色底还是浅色底。
+   *   取色统一走 themeColors(themeName, colorMode)，不要直接读 THEMES[x].y ——
+   *   直接读会漏掉第二层、切明暗时 3D 场景不变色。
+   * sky=无雾时的背景色，ground=半球光地面反射色。
+   * 浅色板的设计口径：墙/地/顶/雾/天空全部浅色（保证亮底），accent 调深到在浅底上
+   * 仍可读（按钮/强调元素要深得下去），light（灯光颜色）用主题的深色版本。 */
   var THEMES = {
-    tech:    { wall: 0x345a82, wall2: 0x1d3450, floor: 0x121c2c, ceil: 0x0d151f, fog: 0x0a1420, light: 0x88ccff, accent: 0x35d0ff, sky: 0x0a1420, ground: 0x0a0a12 },
-    dungeon: { wall: 0x5a4734, wall2: 0x352a1e, floor: 0x1e1610, ceil: 0x19120d, fog: 0x140e08, light: 0xffc07a, accent: 0xffb45c, sky: 0x140e08, ground: 0x1a120c },
-    forest:  { wall: 0x3a643f, wall2: 0x22402a, floor: 0x152a14, ceil: 0x102211, fog: 0x0d1c10, light: 0xaaffa0, accent: 0x86e57a, sky: 0x0d1c10, ground: 0x0c1a0c }
+    tech: {
+      dark:  { wall: 0x345a82, wall2: 0x1d3450, floor: 0x121c2c, ceil: 0x0d151f, fog: 0x0a1420, light: 0x88ccff, accent: 0x35d0ff, sky: 0x0a1420, ground: 0x0a0a12 },
+      light: { wall: 0xbfd2e4, wall2: 0x9fb8d0, floor: 0xeef2f7, ceil: 0xe2e9f0, fog: 0xdfe8f2, light: 0x4a6fa5, accent: 0x2d5aa0, sky: 0xf2f5f9, ground: 0xc6d2e0 }
+    },
+    dungeon: {
+      dark:  { wall: 0x5a4734, wall2: 0x352a1e, floor: 0x1e1610, ceil: 0x19120d, fog: 0x140e08, light: 0xffc07a, accent: 0xffb45c, sky: 0x140e08, ground: 0x1a120c },
+      light: { wall: 0xd9c9ae, wall2: 0xbfae90, floor: 0xf6f0e2, ceil: 0xeadfc9, fog: 0xeadfc6, light: 0x9a6420, accent: 0xa05e14, sky: 0xf6f0e2, ground: 0xd2c2a4 }
+    },
+    forest: {
+      dark:  { wall: 0x3a643f, wall2: 0x22402a, floor: 0x152a14, ceil: 0x102211, fog: 0x0d1c10, light: 0xaaffa0, accent: 0x86e57a, sky: 0x0d1c10, ground: 0x0c1a0c },
+      light: { wall: 0xbcd4bc, wall2: 0x9dbd9d, floor: 0xeef5ec, ceil: 0xe2efe4, fog: 0xe0efe2, light: 0x4a7a4a, accent: 0x35783a, sky: 0xeef5ec, ground: 0xc2d6c2 }
+    }
   };
+
+  /**
+   * 取一份 3D 配色板：色彩主题 × 明暗模式。
+   * @param {string} themeName tech | dungeon | forest（非法值回落 tech）
+   * @param {string} colorMode 'dark' | 'light'（非法值回落 dark —— 旧存档没有该字段时就是 dark）
+   * @returns {{wall,wall2,floor,ceil,fog,light,accent,sky,ground}} 配色板
+   */
+  function themeColors(themeName, colorMode) {
+    var t = THEMES[themeName] || THEMES.tech;
+    return (colorMode === 'light' && t.light) ? t.light : t.dark;
+  }
+
+  /**
+   * 发光类材质的混合方式（2026-11-27，浅色模式适配）。
+   * AdditiveBlending 的语义是"把颜色加到背景上" —— 在深色底上表现为发光，
+   * 但在浅色底（地板已经是 #eef2f7）上会把颜色加到接近纯白，光圈/光柱/光带
+   * 直接"消失"。所以浅色模式统一改用 NormalBlending（正常叠加），
+   * 并把颜色调深（由调用方按 colorMode 取色）。
+   */
+  function blendFor(colorMode) {
+    return colorMode === 'light' ? THREE.NormalBlending : THREE.AdditiveBlending;
+  }
 
   /**
    * MazeView：负责把迷宫数据渲染为 Three.js 场景对象
@@ -480,7 +521,13 @@
     this.diff = diff;
     this.quality = quality || 'mid';
     this.settings = settings || {};
-    this.theme = THEMES[theme] || THEMES.tech;
+    /* 2026-11-27：theme 形参是色彩主题名，明暗模式从 settings.colorMode 读
+       （构造方 main.js 传的是 MG.Settings.get() 的完整设置对象）。
+       this.theme 存的是**配色板对象**；名字单独记在 themeName，
+       否则 getThemeName() 里 "THEMES[x] === this.theme" 的比较会失效。 */
+    this.themeName = (THEMES[theme] ? theme : 'tech');
+    this.colorMode = (this.settings.colorMode === 'light') ? 'light' : 'dark';
+    this.theme = themeColors(this.themeName, this.colorMode);
     this.group = new THREE.Group();
     this.group.name = 'mazeRoot';
     this.walls = null;
@@ -826,9 +873,14 @@
 
     // 竖向光柱（半透明圆柱）
     var pillarGeo = new THREE.CylinderGeometry(0.55, 0.9, diff.wallHeight * 1.15, 24, 1, true);
+    /* 浅色模式：AdditiveBlending 在亮底上会把光柱加到近乎纯白（等于看不见），
+       改用 NormalBlending 并把紫色调深，保证在浅地板上仍能看见那根柱子。 */
+    var endLight = this.colorMode === 'light';
     var pillarMat = new THREE.MeshBasicMaterial({
-      color: endColor, transparent: true, opacity: 0.22,
-      side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
+      color: endLight ? 0x7a4fd0 : endColor,
+      transparent: true, opacity: endLight ? 0.30 : 0.22,
+      side: THREE.DoubleSide, depthWrite: false,
+      blending: blendFor(this.colorMode)
     });
     var pillar = new THREE.Mesh(pillarGeo, pillarMat);
     pillar.position.y = diff.wallHeight * 0.575;
@@ -908,8 +960,11 @@
       var mapRing = new THREE.Mesh(
         new THREE.RingGeometry(0.5, 0.72, 36),
         new THREE.MeshBasicMaterial({
-          color: 0xffd980, transparent: true, opacity: 0.5,
-          side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
+          /* 浅色模式：金色加到亮地板会发白 → 换深金 + NormalBlending */
+          color: this.colorMode === 'light' ? 0xb8860b : 0xffd980,
+          transparent: true, opacity: this.colorMode === 'light' ? 0.62 : 0.5,
+          side: THREE.DoubleSide, depthWrite: false,
+          blending: blendFor(this.colorMode)
         })
       );
       mapRing.rotation.x = -Math.PI / 2;
@@ -1028,8 +1083,10 @@
     }
     pGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     var pMat = new THREE.PointsMaterial({
-      color: endColor, size: 0.13, transparent: true, opacity: 0.9,
-      depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true
+      /* 浅色模式：粒子改成深紫 + NormalBlending，否则加色后融进亮背景 */
+      color: this.colorMode === 'light' ? 0x6a3fc0 : endColor,
+      size: 0.13, transparent: true, opacity: 0.9,
+      depthWrite: false, blending: blendFor(this.colorMode), sizeAttenuation: true
     });
     var points = new THREE.Points(pGeo, pMat);
     host.add(points);
@@ -1211,10 +1268,13 @@
   /**
    * 运行时切换主题：只刷新已建好场景的材质颜色 / 纹理，不重建关卡
    * （玩家位置、计时、步数、收集状态全部保持；配合 main.js 的雾 / 背景 / 灯光一起生效）
-   * @param {string} themeName tech | dungeon | forest
+   * @param {string} themeName tech | dungeon | forest（色彩主题）
+   * @param {string} [colorMode] 'dark' | 'light'（明暗模式；缺省时用构造时记录的值）
    */
-  MazeView.prototype.applyTheme = function (themeName) {
-    var t = THEMES[themeName] || THEMES.tech;
+  MazeView.prototype.applyTheme = function (themeName, colorMode) {
+    if (THEMES[themeName]) this.themeName = themeName;
+    if (colorMode === 'light' || colorMode === 'dark') this.colorMode = colorMode;
+    var t = themeColors(this.themeName, this.colorMode);
     this.theme = t;
 
     /* 墙体：所有区块**共享同一份材质**，所以换主题只需改这一份（与逐格实例时完全一致）。
@@ -1249,15 +1309,41 @@
       cm.color.setHex(t.accent);
       cm.needsUpdate = true;
     }
+
+    /* 发光类材质（2026-11-27，浅色模式适配的"第二半"）：
+       光柱 / 卷轴光环 / 终点粒子在建关时按**当时的** colorMode 定了混合方式，
+       只换颜色不换混合方式的话，浅色模式下它们仍然是 AdditiveBlending ——
+       加色到亮地板上等于看不见。所以这里必须连 blending 一起改。
+       （光带不在这里：那是 player.js 的材质，由 Player.applyColorMode() 重建。） */
+    var blend = blendFor(this.colorMode);
+    var lightMode = this.colorMode === 'light';
+    if (this.portalPillar && this.portalPillar.material) {
+      this.portalPillar.material.blending = blend;
+      this.portalPillar.material.color.setHex(lightMode ? 0x7a4fd0 : 0xb27dff);
+      this.portalPillar.material.opacity = lightMode ? 0.30 : 0.22;
+      this.portalPillar.material.needsUpdate = true;
+    }
+    if (this.particles && this.particles.material) {
+      this.particles.material.blending = blend;
+      this.particles.material.color.setHex(lightMode ? 0x6a3fc0 : 0xb27dff);
+      this.particles.material.needsUpdate = true;
+    }
+    if (this.mapItem && this.mapItem.ring && this.mapItem.ring.material) {
+      this.mapItem.ring.material.blending = blend;
+      this.mapItem.ring.material.color.setHex(lightMode ? 0xb8860b : 0xffd980);
+      this.mapItem.ring.material.opacity = lightMode ? 0.62 : 0.5;
+      this.mapItem.ring.material.needsUpdate = true;
+    }
   };
 
-  /** 当前主题名（tech / dungeon / forest），供外部查询 */
+  /** 当前色彩主题名（tech / dungeon / forest），供外部查询 */
   MazeView.prototype.getThemeName = function () {
-    var names = ['tech', 'dungeon', 'forest'];
-    for (var i = 0; i < names.length; i++) {
-      if (THEMES[names[i]] === this.theme) return names[i];
-    }
-    return 'tech';
+    return this.themeName || 'tech';
+  };
+
+  /** 当前明暗模式（dark / light），供外部查询 */
+  MazeView.prototype.getColorMode = function () {
+    return this.colorMode || 'dark';
   };
 
   /**
@@ -1469,7 +1555,11 @@
     cv.width = cv.height = size;
     var g = cv.getContext('2d');
     g.clearRect(0, 0, size, size);
-    g.strokeStyle = 'rgba(255,255,255,0.5)';
+    /* 2026-11-27：网格线颜色要跟地板明暗走 —— 深色地板上用白线，浅色地板上用白线
+       就看不见了。按地板亮度（Rec.601 luma）判断：>128 走深色线，否则走白色线。 */
+    var c = intToRgb(theme.floor);
+    var luma = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    g.strokeStyle = luma > 128 ? 'rgba(20,30,45,0.28)' : 'rgba(255,255,255,0.5)';
     g.lineWidth = 2;
     g.strokeRect(1, 1, size - 2, size - 2);
     var tex = new THREE.CanvasTexture(cv);
@@ -1579,6 +1669,8 @@
     CELL: CELL,
     DIFFICULTIES: DIFFICULTIES,
     THEMES: THEMES,
+    themeColors: themeColors,
+    blendFor: blendFor,
     generate: generate,
     carveLoops: carveLoops,
     LAYOUT_VERSION: LAYOUT_VERSION,

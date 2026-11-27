@@ -36,6 +36,8 @@
       <div class="menu-hero">
         <h1 class="game-title">3D迷宫探险</h1>
         <p class="subtitle">第一人称 3D 迷宫 · 自动寻路 · 每日挑战</p>
+        <!-- 主界面也能开/关全屏（2026-11-27）：与 HUD 里的 #btn-fullscreen 共用同一个 toggleFullscreen() -->
+        <button id="btn-fullscreen-menu" class="icon-btn" title="全屏">⛶</button>
       </div>
 
       <!-- 列容器：默认 display: block（单列纵向，布局不变），仅手机横屏改为两列 -->
@@ -272,6 +274,14 @@
             </select>
           </div>
           <p class="setting-hint">电脑 / 平板上的小地图会按屏幕比例自动放大；觉得太大或太小，随时改这里。</p>
+          <div class="setting-row switch-row">
+            <label for="set-color-mode">明暗模式</label>
+            <select id="set-color-mode" class="select-input">
+              <option value="dark">黑色</option>
+              <option value="light">白色</option>
+            </select>
+          </div>
+          <p class="setting-hint">黑色 / 白色是整体底色；下面的主题是叠加在明暗之上的配色。</p>
           <div class="setting-row switch-row">
             <label for="set-theme-select">主题</label>
             <select id="set-theme-select" class="select-input">

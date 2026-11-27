@@ -149,9 +149,12 @@
    * 存储（失败静默降级为内存）
    * ---------------------------------------------------------- */
   function safeGet() {
+    // BUG-078：统一走 MG.Storage（写失败会"腾空间 → 重试 → 上报"，不再静默）
+    if (MG.Storage) return MG.Storage.get(STORAGE_KEY);
     try { return global.localStorage.getItem(STORAGE_KEY); } catch (e) { return null; }
   }
   function safeSet(text) {
+    if (MG.Storage) return MG.Storage.set(STORAGE_KEY, text);
     try { global.localStorage.setItem(STORAGE_KEY, text); return true; } catch (e) { return false; }
   }
 

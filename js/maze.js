@@ -513,6 +513,35 @@
   }
 
   /**
+   * 金币材质（2026-11-28，白色模式观感修复）。
+   * 深色模式下"亮金 + 一点暖色自发光"就足够醒目；浅色模式下地板已是近白，
+   * 同样的金色只剩一层薄薄的高光 —— 用户反馈"金币没有泛光，看起来很怪"。
+   * 做法：浅色模式把自发光换成更亮的暖橙并且提高强度，让金币**自己发亮**，
+   * 靠"自发光 vs 浅底"拉开对比，而不是靠环境光照（浅色场景的光已被调弱 0.62×）。
+   * @returns {{color:number, emissive:number, emissiveIntensity:number}}
+   */
+  function coinStyle(colorMode) {
+    if (colorMode === 'light') {
+      return { color: 0xd99a00, emissive: 0xffb300, emissiveIntensity: 0.90 };
+    }
+    return { color: 0xffd24a, emissive: 0x4a3200, emissiveIntensity: 0.55 };
+  }
+
+  /**
+   * 地板网格线的样式（2026-11-28，白色模式观感修复）。
+   * 深色模式用白色细线（alpha 0.5）；浅色模式必须用**深色且更实**的线，
+   * 否则叠上材质透明度后（0.28 × 0.35 ≈ 0.10）在白地板上等于没有 ——
+   * 用户反馈"地面上的方格几乎完全不可见，就是个纯白地面"。
+   * 为什么不能只改纹理 alpha：材质透明度是乘算的，两处都要给足。
+   */
+  function gridStyle(colorMode) {
+    if (colorMode === 'light') {
+      return { line: 'rgba(48, 78, 116, 0.75)', opacity: 0.60 };
+    }
+    return { line: 'rgba(255, 255, 255, 0.5)', opacity: 0.35 };
+  }
+
+  /**
    * MazeView：负责把迷宫数据渲染为 Three.js 场景对象
    */
   function MazeView(scene, maze, diff, theme, quality, settings) {
@@ -538,6 +567,8 @@
     this.wallChunks = null;        // 合并后的矩形（墙檐复用同一批）
     this.wallChunkMeshes = null;   // 块元数据（阴影 / 视距裁剪）
     this.capsMaterial = null;
+    this.gridMaterial = null;      // 地板网格线材质（applyTheme 要换纹理/透明度）
+    this.gridTexture = null;
     this.wallBoxCount = 0;
     // 视距裁剪状态（默认关；由 main.js 按设置切换，见 setViewCulling）
     this.viewCullEnabled = false;
@@ -753,12 +784,16 @@
     this.floor = floor;
 
     /* ---------- 地板网格线（Canvas 动态纹理，增强纵深感） ---------- */
-    var gridTex = makeGridTexture(t, 256);
+    var gridOpt = gridStyle(this.colorMode);
+    var gridTex = makeGridTexture(t, 256, this.colorMode);
     gridTex.wrapS = gridTex.wrapT = THREE.RepeatWrapping;
     gridTex.repeat.set(size * 0.5, size * 0.5);
     var gridMat = new THREE.MeshBasicMaterial({
-      map: gridTex, transparent: true, opacity: 0.35, depthWrite: false
+      map: gridTex, transparent: true, opacity: gridOpt.opacity, depthWrite: false
     });
+    // 换主题 / 换明暗时要重生成纹理，必须留住引用（Grid 平面与地面共用 floorGeo）
+    this.gridMaterial = gridMat;
+    this.gridTexture = gridTex;
     var gridPlane = new THREE.Mesh(floorGeo, gridMat);
     gridPlane.rotation.x = -Math.PI / 2;
     gridPlane.position.y = 0.01;
@@ -911,7 +946,11 @@
     /* ---------- 金币（收集品） ---------- */
     var coinSpots = pickCoinSpots(maze, maze.start, maze.end, diff.coins, maze.rng);
     var coinGeo = new THREE.TorusGeometry(0.26, 0.09, 8, 20);
-    var coinMat = new THREE.MeshLambertMaterial({ color: 0xffd24a, emissive: 0x4a3200 });
+    var coinOpt = coinStyle(this.colorMode);
+    var coinMat = new THREE.MeshLambertMaterial({
+      color: coinOpt.color, emissive: coinOpt.emissive,
+      emissiveIntensity: coinOpt.emissiveIntensity
+    });
     for (var ci = 0; ci < coinSpots.length; ci++) {
       var cw = cellToWorld(coinSpots[ci].x, coinSpots[ci].y, maze);
       var coin = new THREE.Mesh(coinGeo, coinMat.clone());
@@ -1334,6 +1373,35 @@
       this.mapItem.ring.material.opacity = lightMode ? 0.62 : 0.5;
       this.mapItem.ring.material.needsUpdate = true;
     }
+
+    /* 金币材质（2026-11-28）：浅色模式要更强的自发光才"有泛光"（见 coinStyle 注释）。
+       金币材质是逐枚 clone 的，必须逐枚改；任务数上限 = 金币数（困难档 60），成本可忽略。 */
+    if (this.coins && this.coins.length) {
+      var cs = coinStyle(this.colorMode);
+      for (var ci = 0; ci < this.coins.length; ci++) {
+        var cm = this.coins[ci].mesh && this.coins[ci].mesh.material;
+        if (!cm || cm.__cbShared) continue;
+        if (cm.color) cm.color.setHex(cs.color);
+        if (cm.emissive) cm.emissive.setHex(cs.emissive);
+        cm.emissiveIntensity = cs.emissiveIntensity;
+        cm.needsUpdate = true;
+      }
+    }
+
+    /* 地板网格线（2026-11-28）：明暗切换后纹理与透明度都要重算，
+       否则白色模式下会继续用"深色模式的白细线"，看起来就是一块纯白地面。 */
+    if (this.gridMaterial) {
+      var gm = gridStyle(this.colorMode);
+      if (this.gridTexture) this.gridTexture.dispose();
+      var newGridTex = makeGridTexture(t, 256, this.colorMode);
+      newGridTex.wrapS = newGridTex.wrapT = THREE.RepeatWrapping;
+      // repeat 与 build 时同一口径：每 2 米一格纹理（CELL=2）
+      newGridTex.repeat.set(this.maze.size * 0.5, this.maze.size * 0.5);
+      this.gridMaterial.map = newGridTex;
+      this.gridMaterial.opacity = gm.opacity;
+      this.gridMaterial.needsUpdate = true;
+      this.gridTexture = newGridTex;
+    }
   };
 
   /** 当前色彩主题名（tech / dungeon / forest），供外部查询 */
@@ -1542,6 +1610,8 @@
     this.wallChunks = null;
     this.wallChunkMeshes = null;
     this.capsMaterial = null;
+    this.gridMaterial = null;
+    this.gridTexture = null;
     this.particles = null;
     this.startSprite = null;
     this.endSprite = null;
@@ -1550,16 +1620,20 @@
   /* ------------------------------------------------------------
    * Canvas 动态纹理（不依赖外部图片）
    * ---------------------------------------------------------- */
-  function makeGridTexture(theme, size) {
+  function makeGridTexture(theme, size, colorMode) {
     var cv = document.createElement('canvas');
     cv.width = cv.height = size;
     var g = cv.getContext('2d');
     g.clearRect(0, 0, size, size);
-    /* 2026-11-27：网格线颜色要跟地板明暗走 —— 深色地板上用白线，浅色地板上用白线
-       就看不见了。按地板亮度（Rec.601 luma）判断：>128 走深色线，否则走白色线。 */
-    var c = intToRgb(theme.floor);
-    var luma = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-    g.strokeStyle = luma > 128 ? 'rgba(20,30,45,0.28)' : 'rgba(255,255,255,0.5)';
+    /* 2026-11-27 / 2026-11-28：网格线颜色与不透明度都跟明暗走（见 gridStyle 的说明）。
+       第二参数 colorMode 缺省时按地板亮度推断，兼容旧调用方。 */
+    var mode = colorMode;
+    if (mode !== 'light' && mode !== 'dark') {
+      var c = intToRgb(theme.floor);
+      var luma = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+      mode = luma > 128 ? 'light' : 'dark';
+    }
+    g.strokeStyle = gridStyle(mode).line;
     g.lineWidth = 2;
     g.strokeRect(1, 1, size - 2, size - 2);
     var tex = new THREE.CanvasTexture(cv);
@@ -1671,6 +1745,10 @@
     THEMES: THEMES,
     themeColors: themeColors,
     blendFor: blendFor,
+    /* 2026-11-28：金币 / 地板网格的明暗样式是纯函数，导出供无头自证脚本断言
+       （与 mergeWallRects 同一口径：不碰 THREE，可在 Node 里直接调）。 */
+    coinStyle: coinStyle,
+    gridStyle: gridStyle,
     generate: generate,
     carveLoops: carveLoops,
     LAYOUT_VERSION: LAYOUT_VERSION,

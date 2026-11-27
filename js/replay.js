@@ -26,10 +26,16 @@
     return (MG.Maze && MG.Maze.LAYOUT_VERSION) ? MG.Maze.LAYOUT_VERSION : 1;
   }
   /**
-   * 全局最多保留的回放条数（防止 localStorage 膨胀）
-   * 8 局 × 最长 9000 帧 × 约 30 字节 ≈ 2 MB，安全落在 5 MB 配额内
+   * 全局最多保留的回放条数（防止 localStorage 膨胀）。
+   * ── 2026-11-28（BUG-078）由 8 降到 6 ──
+   * Win7 存档丢失事故的调查结论指出：回放实测 8 局 ≈ 3.56 MB，占 Chrome 单 origin
+   * 5 MB 配额的 71%；而 `file://` 协议下本机所有本地网页**共用同一个存储池**，
+   * 配额一旦被挤满，settings / records / achievements / wallet / checkin 这些
+   * 核心 key 的写入会失败（旧版还是静默失败 → 玩家看到"存档回到最开始"）。
+   * 6 局 × 约 450 KB ≈ 2.7 MB，给核心存档留出约 2 MB 余量；
+   * 配额真被别的东西占满时，MG.Storage 还会触发 `prune(2)` 级联腾空间。
    */
-  var MAX_REPLAYS = 8;
+  var MAX_REPLAYS = 6;
   /** 采样间隔（秒） */
   var SAMPLE_INTERVAL = 0.1;
   /**
@@ -53,10 +59,14 @@
     return (typeof mazeSize === 'number' && mazeSize > LARGE_MAZE_SIZE) ? LARGE_MAZE_INTERVAL : SAMPLE_INTERVAL;
   }
 
+  /* BUG-078：走 MG.Storage —— 它会在配额失败时回调本模块注册的 reclaimer 腾空间、
+     再重试、最后把失败上报给 UI（不再静默）。 */
   function safeGet(key) {
+    if (MG.Storage) return MG.Storage.get(key);
     try { return global.localStorage.getItem(key); } catch (e) { return null; }
   }
   function safeSet(key, value) {
+    if (MG.Storage) return MG.Storage.set(key, value);
     try { global.localStorage.setItem(key, value); return true; } catch (e) { return false; }
   }
 
@@ -429,5 +439,13 @@
     sample: sample,
     createGhost: createGhost
   };
+
+  /* BUG-078：向 MG.Storage 注册"腾空间"回调 —— 核心存档写不进去时，
+     先温和裁到 3 条回放（MAX_REPLAYS/2）、仍不够再激进裁到 2 条（只删本模块自己的 key）。 */
+  if (MG.Storage && typeof MG.Storage.registerReclaimer === 'function') {
+    MG.Storage.registerReclaimer(function (aggressive) {
+      prune(aggressive ? 2 : Math.max(2, Math.floor(MAX_REPLAYS / 2)));
+    });
+  }
 
 })(window);

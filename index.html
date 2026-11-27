@@ -309,6 +309,21 @@
         </div>
 
         <div class="setting-group">
+          <div class="setting-group-title">存档备份</div>
+          <!-- BUG-078（2026-11-28）：玩家侧导出/导入通道。
+               背景：存档只存在本机浏览器里；Win7 存档丢失事故的调查结论指出
+               "没有玩家侧导出通道"是损失不可挽回的直接原因之一
+               （旧版导出/导入藏在开发者面板的验证门后面，普通玩家够不到）。 -->
+          <p class="setting-hint" id="storage-usage">本地存储：统计中…</p>
+          <div class="btn-row">
+            <button id="btn-save-export" class="secondary-btn">导出存档</button>
+            <button id="btn-save-import" class="secondary-btn">导入存档</button>
+          </div>
+          <input id="save-import-file" class="hidden" type="file" accept=".json,application/json" />
+          <p class="setting-hint">存档只保存在这台设备的浏览器里。换设备、清理浏览器数据或重装系统前，先导出备份；导入后请刷新页面。</p>
+        </div>
+
+        <div class="setting-group">
           <div class="setting-group-title">声音</div>
           <div class="setting-row">
             <label for="set-volume">音量 <span id="val-volume" class="val">0.6</span></label>

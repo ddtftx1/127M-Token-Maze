@@ -60,6 +60,7 @@
   --knob-grad-2: rgba(53, 208, 255, 0.35);    /* 摇杆圆点渐变末端 */
   --knob-outline: rgba(255, 255, 255, 0.4);   /* 摇杆圆点描边 */
   --danger-glow: rgba(255, 93, 108, 0.30);    /* 危险按钮投影 */
+  --focus-ring: rgba(53, 208, 255, 0.45);     /* 焦点环（跟随控件圆角） */
   --sign-dot-ring: rgba(0, 0, 0, 0.35);       /* 签到红点的外描边（深底上用黑，浅底上要白） */
   --silver: #c8d4e8;                          /* 排行榜第 2 名 */
   --bronze: #e8a05c;                          /* 排行榜第 3 名 */
@@ -175,6 +176,7 @@ body[data-color-mode="light"] {
   --silver: #5a6a85;
   --bronze: #8a5510;
   --danger-glow: rgba(176, 32, 48, 0.22);
+  --focus-ring: rgba(30, 111, 168, 0.38);
   --sign-dot-ring: rgba(255, 255, 255, 0.95);
 }
 
@@ -1142,6 +1144,45 @@ html, body {
   font-size: 14px;
   font-family: inherit;
   min-height: 44px;
+}
+
+/* ---------- 焦点环（2026-11-28，BUG-075） ----------
+   问题（用户反馈）：点「地图大小」「画质」这类可选控件时，会出现一层**直角矩形**的
+   黄色方框，与控件自己的圆角边框对不齐 —— 那是浏览器默认的 focus 轮廓
+   （outline 永远是矩形；部分内核/高对比度主题还会把它画成高饱和黄色）。
+   做法：关掉默认 outline，改用 **box-shadow 画焦点环** —— box-shadow 一定跟随
+   border-radius，所以在所有目标内核（含 Win7 上最后的 Chrome 109）里都与圆角边框重合。
+   为什么不用 outline + border-radius：outline 跟随圆角是 Chrome 94+ 才有的行为，
+   而 Win7 用户可能停在更老的内核；box-shadow 没有这个版本问题。
+   保留可见性：焦点环是**实色描边**（不是只换颜色），键盘用户仍能看清当前焦点。 */
+button:focus,
+input:focus,
+select:focus,
+textarea:focus,
+[tabindex]:focus {
+  outline: none;
+}
+.text-input:focus,
+.select-input:focus,
+.dev-input:focus,
+.dev-select:focus,
+.dev-textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+.primary-btn:focus-visible,
+.secondary-btn:focus-visible,
+.mini-btn:focus-visible,
+.action-btn:focus-visible,
+.icon-btn:focus-visible,
+.diff-card:focus-visible,
+.ranking-tab:focus-visible,
+.dev-btn:focus-visible,
+.dev-tab:focus-visible,
+.slider:focus-visible,
+.switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 /* ============================================================

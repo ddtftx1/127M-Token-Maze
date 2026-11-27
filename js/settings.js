@@ -81,10 +81,10 @@
    * 读写 localStorage（失败时静默降级）
    * ---------------------------------------------------------- */
   function safeGet(key) {
-    try { return global.localStorage.getItem(key); } catch (e) { return null; }
+    return storeGet(key);
   }
   function safeSet(key, value) {
-    try { global.localStorage.setItem(key, value); return true; } catch (e) { return false; }
+    return storeSet(key, value);
   }
 
   /** 从 localStorage 加载设置 */
@@ -96,6 +96,10 @@
         mergeValidated(parsed);
       } catch (e) {
         console.warn('[settings] 解析失败，使用默认设置', e);
+        /* BUG-078：坏档原文另存一份（`maze3d.settings.v1.corrupt`），**不写默认值覆盖**。
+           以前这里虽然也没写盘，但下一次任意 set() 就会把默认值整份盖掉 ——
+           有了备份至少还能人工捞回来（玩家可在设置面板导出存档）。 */
+        if (MG.Storage) MG.Storage.backupCorrupt(STORAGE_KEY, raw);
       }
     }
     // 自动性能适配：低端设备首次进入时自动降低画质
@@ -266,6 +270,206 @@
     }
   }
 
+  /* ============================================================
+   * MG.Storage：localStorage 的"会报错、会自救"包装（BUG-078，2026-11-28）
+   * ------------------------------------------------------------
+   * 背景（Win7 存档丢失事故的调查结论）：
+   *   ① 全代码库没有配额预检/占用统计；
+   *   ② 写失败一律静默（旧 safeSet 只 return false，无任何提示）——
+   *      玩家界面上金币照涨，磁盘上什么都没写，下次启动就"回到最开始"；
+   *   ③ 坏档被"默认值回写"永久覆盖，而且没有备份；
+   *   ④ 玩家侧没有导出通道（导出/导入藏在开发者面板验证门后）。
+   * 这个模块负责 ①② 与"坏档备份"的公共能力（③④ 由各模块与 UI 使用它实现）：
+   *   · 写失败 → 先按级腾空间（回放模块注册 reclaimer）→ 重试两次 → 仍失败则**上报**；
+   *   · 上报走 onError 订阅，UI 负责 toast，开发者面板「日志」也能看到；
+   *   · 提供字节统计 health()（按 UTF-16 ×2 计，与 Chrome 口径一致）；
+   *   · backupCorrupt() 把坏档原文另存到 `<key>.corrupt`，不覆盖原 key。
+   * 注意：这是**兜底**而不是"配额管理"——本机其他本地网页占满的池子我们腾不出来，
+   * 只能如实告诉玩家（这正是本次事故的关键：以前什么都不说）。
+   * ============================================================ */
+  var storeErrorListeners = [];
+  var storeReclaimers = [];
+  var storeLastNotifyAt = 0;
+  var storeFailureCount = 0;
+  var storeAvail = null;
+
+  /** localStorage 是否可写（懒探测，结果缓存；隐私模式/被禁用返回 false） */
+  function storeAvailable() {
+    if (storeAvail !== null) return storeAvail;
+    try {
+      var probe = '__maze3d_probe__';
+      global.localStorage.setItem(probe, '1');
+      global.localStorage.removeItem(probe);
+      storeAvail = true;
+    } catch (e) {
+      storeAvail = false;
+    }
+    return storeAvail;
+  }
+
+  function storeGet(key) {
+    if (!storeAvailable()) return null;
+    try { return global.localStorage.getItem(key); } catch (e) { return null; }
+  }
+
+  /** 一次原始写（不腾空间、不通知）；成功 true，失败 false 并把异常留在 storeLastError */
+  var storeLastError = null;
+  function storeTryWrite(key, str) {
+    try {
+      global.localStorage.setItem(key, str);
+      return true;
+    } catch (e) {
+      storeLastError = e;
+      // 写失败后探测结果作废：下次写之前重新判断（可能是刚被占满）
+      storeAvail = null;
+      return false;
+    }
+  }
+
+  /** 让注册方腾空间（回放模块会注册：按 savedAt 删最旧的回放） */
+  function storeReclaim(aggressive) {
+    for (var i = 0; i < storeReclaimers.length; i++) {
+      try { storeReclaimers[i](!!aggressive); } catch (e) { /* 单个租户失败不影响其它 */ }
+    }
+  }
+
+  /** 上报告警（节流 6s 一次，避免写失败时每帧刷 toast） */
+  function storeNotify(reason, key) {
+    storeFailureCount++;
+    var now = Date.now();
+    if (now - storeLastNotifyAt < 6000) return;
+    storeLastNotifyAt = now;
+    var info = { reason: reason, key: key, at: now, count: storeFailureCount };
+    for (var i = 0; i < storeErrorListeners.length; i++) {
+      try { storeErrorListeners[i](info); } catch (e) { /* 忽略订阅方异常 */ }
+    }
+    try {
+      console.warn('[storage] 写入失败：', reason, key, storeLastError && storeLastError.name);
+    } catch (e2) { /* 老内核 console 异常可忽略 */ }
+  }
+
+  /**
+   * 写入一个 key（带自救）：
+   *   1) 直接写；成功即返回；
+   *   2) 失败 → 让租户腾空间（温和：回放裁到 MAX_REPLAYS/2 = 3）→ 重试；
+   *   3) 仍失败 → 激进腾空间（回放裁到 2）→ 重试；
+   *   4) 仍失败 → 上报（UI toast），返回 false。
+   * @returns {boolean} 是否最终写成功
+   */
+  function storeSet(key, value) {
+    if (value === null || value === undefined) return storeRemove(key);
+    var str = String(value);
+    if (!storeAvailable()) { storeNotify('unavailable', key); return false; }
+    if (storeTryWrite(key, str)) return true;
+    storeReclaim(false);
+    if (storeTryWrite(key, str)) return true;
+    storeReclaim(true);
+    if (storeTryWrite(key, str)) return true;
+    storeNotify('quota', key);
+    return false;
+  }
+
+  function storeRemove(key) {
+    if (!storeAvailable()) return false;
+    try { global.localStorage.removeItem(key); return true; } catch (e) { return false; }
+  }
+
+  /**
+   * 把坏档原文另存一份（不覆盖原 key，供玩家/开发者事后导出）。
+   * 只在解析失败的路径上调；备份本身也可能因为配额失败 —— 那就不备份，
+   * 但绝不因此把默认值写回去（那才是"永久丢档"的直接原因）。
+   * @returns {string|null} 成功时返回备份 key 名
+   */
+  function storeBackupCorrupt(key, raw) {
+    if (raw === null || raw === undefined) return null;
+    var bkey = key + '.corrupt';
+    try {
+      // 单条上限 200k 字符：坏档通常很小，过大只备份前 200k 以免又撑爆配额
+      global.localStorage.setItem(bkey, String(raw).slice(0, 200000));
+      return bkey;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** 字节统计（UTF-16 按 ×2；Chrome 单 origin 配额按 5MB 计） */
+  function storeHealth() {
+    var used = 0, keys = 0;
+    if (storeAvailable()) {
+      try {
+        for (var i = 0; i < global.localStorage.length; i++) {
+          var k = global.localStorage.key(i);
+          if (!k) continue;
+          var v = global.localStorage.getItem(k) || '';
+          used += (k.length + v.length) * 2;
+          keys++;
+        }
+      } catch (e) { /* 统计失败不影响主流程 */ }
+    }
+    var quota = 5 * 1024 * 1024;
+    return {
+      available: storeAvailable(),
+      used: used,
+      quota: quota,
+      ratio: quota > 0 ? used / quota : 0,
+      keys: keys,
+      failures: storeFailureCount
+    };
+  }
+
+  /** 导出全部本游戏存档（玩家侧备份通道） */
+  function storeExportAll() {
+    var out = { app: 'maze3d', v: 1, exportedAt: new Date().toISOString(), keys: {} };
+    if (storeAvailable()) {
+      try {
+        for (var i = 0; i < global.localStorage.length; i++) {
+          var k = global.localStorage.key(i);
+          if (!k || k.indexOf('maze3d.') !== 0 || k.indexOf('.corrupt') >= 0) continue;
+          out.keys[k] = global.localStorage.getItem(k);
+        }
+      } catch (e) { out.error = String((e && e.message) || e); }
+    }
+    return JSON.stringify(out);
+  }
+
+  /**
+   * 导入存档：只接受 `maze3d.*` 前缀、值为字符串；逐条写，返回成功/失败清单。
+   * @returns {{ok:boolean, written:number, failed:Array<string>, reason?:string}}
+   */
+  function storeImportAll(text) {
+    var data;
+    try { data = JSON.parse(String(text)); }
+    catch (e) { return { ok: false, written: 0, failed: [], reason: 'bad-json' }; }
+    if (!data || typeof data !== 'object' || !data.keys || typeof data.keys !== 'object') {
+      return { ok: false, written: 0, failed: [], reason: 'bad-format' };
+    }
+    var written = 0, failed = [], skipped = 0;
+    for (var k in data.keys) {
+      if (!Object.prototype.hasOwnProperty.call(data.keys, k)) continue;
+      // 安全边界：只接受本游戏前缀，避免导入任意 key（与 dev.js 的既有口径一致）
+      if (k.indexOf('maze3d.') !== 0 || k.indexOf('..') >= 0) { skipped++; continue; }
+      if (typeof data.keys[k] !== 'string') { skipped++; continue; }
+      if (storeSet(k, data.keys[k])) written++;
+      else failed.push(k);
+    }
+    return { ok: failed.length === 0, written: written, failed: failed, skipped: skipped };
+  }
+
+  /** 订阅存储告警（UI 用来弹 toast）；返回取消订阅函数 */
+  function storeOnError(fn) {
+    if (typeof fn !== 'function') return function () {};
+    storeErrorListeners.push(fn);
+    return function () {
+      var idx = storeErrorListeners.indexOf(fn);
+      if (idx >= 0) storeErrorListeners.splice(idx, 1);
+    };
+  }
+
+  /** 注册"腾空间"回调（回放模块会调，参数 aggressive:boolean） */
+  function storeRegisterReclaimer(fn) {
+    if (typeof fn === 'function') storeReclaimers.push(fn);
+  }
+
   /* ------------------------------------------------------------
    * 最佳记录： { simple: {time, steps}, medium: {...}, hard: {...} }
    * ---------------------------------------------------------- */
@@ -385,6 +589,19 @@
   /* ------------------------------------------------------------
    * 导出
    * ---------------------------------------------------------- */
+  MG.Storage = {
+    available: storeAvailable,
+    get: storeGet,
+    set: storeSet,
+    remove: storeRemove,
+    backupCorrupt: storeBackupCorrupt,
+    health: storeHealth,
+    exportAll: storeExportAll,
+    importAll: storeImportAll,
+    onError: storeOnError,
+    registerReclaimer: storeRegisterReclaimer
+  };
+
   MG.Settings = {
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     ACHIEVEMENTS: ACHIEVEMENTS,

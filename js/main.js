@@ -2355,6 +2355,21 @@
 
     // 5) 初始界面
     MG.UI.showMainMenu();
+
+    /* BUG-078（2026-11-28）启动自检：本地存储不可用 / 快满时**如实提示**。
+       背景：Win7 存档丢失事故里，配额占满后所有核心 key 静默写失败，
+       玩家界面上一切正常、重启后"回到最开始"，没有任何提示 —— 这是最恶劣的一点。
+       这里只在启动时说一次（不阻塞、不打断），并在设置面板持续显示占用。 */
+    if (MG.Storage && typeof MG.Storage.health === 'function') {
+      var sh = MG.Storage.health();
+      if (!sh.available) {
+        MG.UI.toast('⚠ 浏览器已禁用网站数据，本局进度无法保存（请在浏览器设置里允许）', 5600);
+      } else if (sh.ratio >= 0.8) {
+        MG.UI.toast('⚠ 本地存储已用 ' + Math.round(sh.ratio * 100) +
+          '%，建议先在设置里导出存档备份', 5600);
+      }
+      if (MG.UI.refreshStorageUsage) MG.UI.refreshStorageUsage();
+    }
     // 恢复上次选择的难度（可选）
     MG.UI.setSeed('');
 

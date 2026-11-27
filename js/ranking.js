@@ -24,10 +24,14 @@
    */
   var RANK_SCHEMA = 2;
 
+  /* BUG-078（2026-11-28）：统一走 MG.Storage —— 写失败会"腾空间 → 重试 → 上报"，
+     不再静默。MG.Storage 由 js/settings.js 提前加载并导出。 */
   function safeGet(key) {
+    if (MG.Storage) return MG.Storage.get(key);
     try { return global.localStorage.getItem(key); } catch (e) { return null; }
   }
   function safeSet(key, value) {
+    if (MG.Storage) return MG.Storage.set(key, value);
     try { global.localStorage.setItem(key, value); return true; } catch (e) { return false; }
   }
 
@@ -70,7 +74,10 @@
     try {
       parsed = JSON.parse(raw);
     } catch (e) {
-      console.warn('[ranking] 数据解析失败，已重置', e);
+      /* BUG-078（2026-11-28）：坏档原文先备份，再按空榜继续；
+         当场**不写回**默认值（旧行为下一次 add() 就会把默认榜覆盖坏档，永久丢名次）。 */
+      console.warn('[ranking] 数据解析失败，已按空榜继续（原档已备份）', e);
+      if (MG.Storage) MG.Storage.backupCorrupt(STORAGE_KEY, raw);
       return normalize(null);
     }
     /* 难度体系重构（2026-11-15）：旧结构里的名次对应的迷宫尺寸已变，

@@ -85,10 +85,14 @@
   /* ------------------------------------------------------------
    * localStorage 读写（失败时静默降级）
    * ---------------------------------------------------------- */
+  /* BUG-078（2026-11-28）：统一走 MG.Storage —— 写失败会"腾空间 → 重试 → 上报"，
+     不再静默。MG.Storage 由 js/settings.js 提前加载并导出。 */
   function safeGet(key) {
+    if (MG.Storage) return MG.Storage.get(key);
     try { return global.localStorage.getItem(key); } catch (e) { return null; }
   }
   function safeSet(key, value) {
+    if (MG.Storage) return MG.Storage.set(key, value);
     try { global.localStorage.setItem(key, value); return true; } catch (e) { return false; }
   }
 
@@ -157,9 +161,13 @@
     try {
       wallet = normalizeWallet(JSON.parse(raw));
     } catch (e) {
-      console.warn('[shop] 钱包数据损坏，已重置', e);
+      /* BUG-078（2026-11-28）：坏档**不再"重置后立刻写回"** ——
+         旧行为会把默认钱包（0 币）物理覆盖坏档原文，一次脏读就永久丢档。
+         现在：内存按空钱包继续（游戏能玩），原文另存 `<key>.corrupt` 备份，
+         等玩家下次真正产生钱包变更时才写新值。 */
+      console.warn('[shop] 钱包数据损坏，已按空钱包继续（原档已备份）', e);
+      if (MG.Storage) MG.Storage.backupCorrupt(STORAGE_KEY, raw);
       wallet = normalizeWallet(null);
-      saveWallet();
     }
     return wallet;
   }

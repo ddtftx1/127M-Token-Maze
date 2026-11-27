@@ -248,6 +248,8 @@
       'set-minimap-coins', 'set-minimap-size', 'set-minimap-size-state',
       'set-theme-select', 'set-color-mode', 'set-colorblind', 'set-volume', 'val-volume', 'set-sfx', 'set-ghost-select',
       'btn-settings-reset', 'btn-settings-back',
+      // BUG-078（2026-11-28）：玩家侧存档备份
+      'storage-usage', 'btn-save-export', 'btn-save-import', 'save-import-file',
       'win-screen', 'win-newrecord', 'win-time', 'win-steps',
       'win-diff', 'win-autopath', 'win-coins', 'win-best', 'btn-play-again', 'btn-win-menu',
       'win-ranking', 'btn-replay-win',
@@ -301,6 +303,7 @@
     clockEl = { t: 0 };
 
     bindSettingsPanel();
+    bindStorageBackup();
     /* 设置变更的统一兜底：小地图被关掉（含"重置设置"把它关掉）时，最大化地图必须跟着收起 ——
        否则屏幕上会留一层不刷新、也说不清来源的深色方块。
        用订阅而不是写进 bindSwitch：HUD 的 M 按钮、开发者面板、重置路径都会改这一项，
@@ -1500,6 +1503,112 @@
     });
   }
 
+  /* ------------------------------------------------------------
+   * 存档备份（BUG-078，2026-11-28）
+   * ------------------------------------------------------------
+   * 为什么放在设置面板而不是开发者面板：存档丢失事故的调查结论里，"玩家侧没有导出通道"
+   * 是损失不可挽回的直接原因之一（旧版导出/导入藏在长按商店的验证门后面）。
+   * 这里只做三件事：显示占用、导出 JSON、导入 JSON；**不碰**存档结构与版本机制。
+   * ---------------------------------------------------------- */
+
+  /** 生成"本地存储：已用 X KB / 约 5 MB（Y%）"文案（含不可用与写失败两种异常态） */
+  function storageUsageText() {
+    if (!MG.Storage || typeof MG.Storage.health !== 'function') return '本地存储：状态未知';
+    var h = MG.Storage.health();
+    if (!h.available) return '本地存储：不可用（浏览器禁用了网站数据 / 隐私模式）';
+    var usedKb = Math.round(h.used / 1024);
+    var quotaMb = Math.round(h.quota / 1024 / 1024);
+    var pct = Math.round(h.ratio * 100);
+    var txt = '本地存储：已用 ' + usedKb + ' KB / 约 ' + quotaMb + ' MB（' + pct + '%）';
+    if (h.failures > 0) txt += ' · ⚠ 最近有写入失败';
+    else if (h.ratio >= 0.8) txt += ' · ⚠ 接近上限，建议导出备份';
+    return txt;
+  }
+
+  function refreshStorageUsage() {
+    if (!el['storage-usage']) return;
+    el['storage-usage'].textContent = storageUsageText();
+  }
+
+  /** 导出存档为 JSON 文件（Blob + a[download]；老内核不支持时如实提示） */
+  function exportSaveFile() {
+    if (!MG.Storage || typeof MG.Storage.exportAll !== 'function') return;
+    var text = MG.Storage.exportAll();
+    var d = new Date();
+    function two(n) { return n < 10 ? '0' + n : String(n); }
+    var name = 'maze3d-save-' + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) +
+      '-' + two(d.getHours()) + two(d.getMinutes()) + '.json';
+    try {
+      var blob = new Blob([text], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () {
+        try { document.body.removeChild(a); } catch (e) { /* 忽略 */ }
+        try { URL.revokeObjectURL(url); } catch (e2) { /* 忽略 */ }
+      }, 1500);
+      toast('存档已导出：' + name, 3200);
+    } catch (e) {
+      // 极老内核没有 Blob/download：退化为"复制到剪贴板"提示
+      toast('当前浏览器不支持直接下载，请升级浏览器后重试', 3600);
+      console.warn('[ui] 导出存档失败', e);
+    }
+  }
+
+  /** 导入存档：读文件 → 校验 → 逐条写 → 汇总提示（刷新后生效） */
+  function importSaveFile(file) {
+    if (!file || !MG.Storage || typeof MG.Storage.importAll !== 'function') return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var res = MG.Storage.importAll(String(reader.result || ''));
+      if (!res || res.reason === 'bad-json') { toast('导入失败：文件不是有效的 JSON', 3200); return; }
+      if (!res.ok) {
+        toast('导入部分失败：成功 ' + res.written + ' 项，失败 ' + res.failed.length + ' 项', 4000);
+      } else if (res.written === 0) {
+        toast('导入失败：文件里没有可用的存档项', 3200);
+      } else {
+        toast('已导入 ' + res.written + ' 项存档，请刷新页面后生效', 4200);
+      }
+      refreshStorageUsage();
+    };
+    reader.onerror = function () { toast('读取文件失败', 3000); };
+    try { reader.readAsText(file); } catch (e) { toast('读取文件失败', 3000); }
+  }
+
+  function bindStorageBackup() {
+    if (el['btn-save-export']) {
+      el['btn-save-export'].addEventListener('click', function () {
+        playClick();
+        exportSaveFile();
+      });
+    }
+    if (el['btn-save-import'] && el['save-import-file']) {
+      el['btn-save-import'].addEventListener('click', function () {
+        playClick();
+        // 用户取消选择也算"正常返回"，不需要提示
+        el['save-import-file'].value = '';
+        el['save-import-file'].click();
+      });
+      el['save-import-file'].addEventListener('change', function () {
+        var f = this.files && this.files[0];
+        if (f) importSaveFile(f);
+        this.value = '';
+      });
+    }
+    /* 写失败 → 立刻如实告诉玩家（BUG-078 的核心：不再静默）。
+       这里只提示，不在 UI 层做任何"自动清理"，避免误删玩家数据。 */
+    if (MG.Storage && typeof MG.Storage.onError === 'function') {
+      MG.Storage.onError(function (info) {
+        var why = info && info.reason === 'unavailable' ? '浏览器已禁用网站数据' : '浏览器存储空间不足';
+        toast('⚠ 存档写入失败（' + why + '）——请在设置里导出备份，并清理浏览器数据', 5600);
+      });
+    }
+  }
+
   /** 把设置值写回 UI 控件 */
   function syncSettingsUI() {
     var s = S.get();
@@ -1525,6 +1634,7 @@
     applyMinimapSizeToBody();
     setValue('set-theme-select', s.theme);
     setValue('set-color-mode', s.colorMode || 'dark');
+    refreshStorageUsage();
     setValue('set-ghost-select', s.ghostMode);
 
     // 小地图开关：未找到地图道具时置灰（标注"未解锁"）
@@ -3181,6 +3291,7 @@
        main.js 里 `if (MG.UI.syncSettingsUI)` 的守卫永远短路（不报错、什么也不发生），
        表现为"面板里一开性能模式，画质仍显示高、阴影仍显示开"。 */
     syncSettingsUI: syncSettingsUI,
+    refreshStorageUsage: refreshStorageUsage,
     showWin: showWin,
     updateHud: updateHud,
     drawMinimap: drawMinimap,

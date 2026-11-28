@@ -543,13 +543,15 @@
   }
 
   /**
-   * 金币"光溢出"光源的样式（2026-11-28.1）。
+   * 金币"光溢出"光源的样式（2026-11-28.1；2026-11-28.3 起强度不再随玩家距离缩放）。
    * 用户口径：金币自发光的光要**印在附近墙壁上**（形成反射光斑），但不能让金币本体过爆。
    * 做法：维护一个**固定大小**的点光源池（`COIN_LIGHT_POOL` 盏），每帧只把它们分配给
    * 离玩家最近的少数未拾取金币 —— 困难档 60 枚金币也只常驻 2 盏灯（每枚一盏会在手机上直接掉帧）。
    * 池子大小固定还有一个关键好处：three.js 的着色器按"场景灯光数量"编译，
    * 灯数不变就不会在拾取金币时触发整场景着色器重编译。
    * 不给金币灯开阴影（castShadow=false）：2 盏带阴影的点光代价过高，且近距离光斑不需要方向阴影。
+   * ⚠️ `distance` 的语义只是"这盏灯能把多远内的表面点亮"，**不再**用于"玩家离金币多远就关灯"
+   * （后者是 BUG-096：玩家走远后墙上的光斑不该消失）。
    */
   var COIN_LIGHT_POOL = 2;
   function coinLightStyle(colorMode) {
@@ -1727,38 +1729,38 @@
   };
 
   /**
-   * 把光源池分配给"离焦点最近的未拾取金币"（2026-11-28.1）。
+   * 把光源池分配给"离焦点最近的未拾取金币"（2026-11-28.1；2026-11-28.3 去掉距离门控）。
    * 复杂度 O(金币数 × 池大小)，困难档 61 枚 × 2，每 100ms 一次 —— 可忽略。
-   * 超过 `distance` 的金币不分配（光源 intensity=0），避免远处金币无谓地占用灯。
+   *
+   * BUG-096（2026-11-28.3，用户真机反馈）：光斑的可见性**不能**绑在"玩家离金币多远"上。
+   * 旧实现只把玩家 7m 内的金币分配给灯池，超出直接 intensity=0 —— 玩家一走出 7m，
+   * 墙上光斑就凭空消失（起点/终点的发光没有这种限制，对比之下很突兀）。
+   * 新口径：灯池始终照"离玩家最近的若干枚未拾取金币"，**强度恒为基准值**；
+   * `light.distance`（7m）只表示"光能照亮金币周围多大范围"，与玩家站位无关。
+   * 灯数仍固定 COIN_LIGHT_POOL（着色器灯光数不变，不触发整场景重编译）。
    */
   MazeView.prototype.assignCoinLights = function (focus) {
     var pool = this.coinLights;
     if (!pool || !pool.length || !focus) return;
     var style = coinLightStyle(this.colorMode);
-    var maxD = style.distance;
-    var maxD2 = maxD * maxD;
     var best = [];   // [{idx, d2}]
     for (var i = 0; i < this.coins.length; i++) {
       var c = this.coins[i];
       if (c.collected) continue;
       var dx = focus.x - c.world.x;
       var dz = focus.z - c.world.z;
-      var d2 = dx * dx + dz * dz;
-      if (d2 > maxD2) continue;
-      best.push({ idx: i, d2: d2 });
+      best.push({ idx: i, d2: dx * dx + dz * dz });
     }
     best.sort(function (a, b) { return a.d2 - b.d2; });
     for (var p = 0; p < pool.length; p++) {
       var light = pool[p];
       if (p < best.length) {
         var coin = this.coins[best[p].idx];
-        // 距离越近越亮（线性衰减，再乘基础强度）；夹在 [0.2, 1] 防止贴脸时刺眼
-        var k = 1 - Math.sqrt(best[p].d2) / maxD;
-        if (k < 0.2) k = 0.2;
         // 先放到金币"当前"高度（金币在浮动），update 里之后每帧再跟随一次
         light.position.set(coin.world.x, coin.mesh.position.y, coin.world.z);
         light.color.setHex(style.color);
-        light.intensity = style.intensity * k;
+        // 强度不随玩家距离衰减：光斑远看近看都在（旧实现按距离缩到 0.2~1 再归零）
+        light.intensity = style.intensity;
         light.distance = style.distance;
         light.decay = (typeof style.decay === 'number') ? style.decay : 1;
         this.coinLightTargets[p] = best[p].idx;

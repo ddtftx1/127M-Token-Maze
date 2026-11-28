@@ -187,6 +187,20 @@
     return settings.shadowQuality === 'high' ? 2048 : 1024;
   }
 
+  /**
+   * 阴影相机沿某一轴的**半边覆盖范围**（米）。BUG-097（2026-11-28.3）。
+   * 为什么高清档要顺带收紧：只把贴图 1024→2048 时，阴影相机仍覆盖 ±30m（60m 见方），
+   * 加上渲染器用的 PCFSoftShadowMap 是"按 texel 数固定核"的平滑，2 倍分辨率差在真机上
+   * 几乎被糊平（用户 2026-11-28 反馈"调标准/高清没有任何区别"）。
+   * 高清档把覆盖收到 ±18m：每 texel 从约 5.86cm 提到约 1.76cm（3.3 倍），观感差距肉眼可辨。
+   * 覆盖变小是否丢阴影？太阳方向偏垂直（(30,60,20)），墙高约 2.6m → 影子本身只有约 1.5~3m，
+   * ±18m 足够罩住玩家周围所有可见影子，不会出现"远处阴影突然消失"的边界。
+   */
+  function shadowCameraExtent(settings) {
+    if (settings.quality !== 'low' && settings.shadowQuality === 'high') return 18;
+    return 30;
+  }
+
   function applyQualityToSun(settings) {
     if (!Game.sun) return;
     var low = settings.quality === 'low';
@@ -199,6 +213,18 @@
         if (Game.sun.shadow.map.dispose) Game.sun.shadow.map.dispose();
         Game.sun.shadow.map = null;
       }
+    }
+    /* BUG-097：高清档顺带收紧阴影相机（见 shadowCameraExtent）。
+       three 只在"重建 shadow.map"时自动 updateProjectionMatrix（WebGLShadowMap 里），
+       改 left/right/top/bottom 必须自己补一次，否则投影矩阵还是旧范围、等于白改。 */
+    var ext = shadowCameraExtent(settings);
+    var cam = Game.sun.shadow.camera;
+    if (cam.left !== -ext || cam.right !== ext || cam.top !== ext || cam.bottom !== -ext) {
+      cam.left = -ext;
+      cam.right = ext;
+      cam.top = ext;
+      cam.bottom = -ext;
+      cam.updateProjectionMatrix();
     }
   }
 
@@ -542,8 +568,10 @@
     /* 阴影相机覆盖范围（2026-11-28.1）：从 ±60m 收紧到 ±30m。
        原因：sun 现在**跟随玩家**（updateSunShadow 每帧把光源与 target 移到玩家附近），
        覆盖范围一大，同样的阴影贴图摊到更大面积上 → 每 texel 更粗 → 阴影边缘锯齿。
-       ±30m 足够覆盖玩家周围 60m 见方的区域，再远有雾遮挡，缩放后每 texel 提升约 4 倍。 */
-    var s = 30;
+       ±30m 足够覆盖玩家周围 60m 见方的区域，再远有雾遮挡，缩放后每 texel 提升约 4 倍。
+       BUG-097（2026-11-28.3）：高清档再收到 ±18m（配合 2048 贴图把 texel 提到约 1.76cm），
+       由 shadowCameraExtent() 统一给值，切档时 applyQualityToSun() 会同步改这里。 */
+    var s = shadowCameraExtent(settings);
     sun.shadow.camera.left = -s;
     sun.shadow.camera.right = s;
     sun.shadow.camera.top = s;
@@ -2108,6 +2136,13 @@
     // 阴影（性能模式会级联把 shadows 写成 false，所以它也要进这个分支 —— 见 setSetting 的注释）
     if (evt.key === 'shadows' || evt.key === 'perfMode' || evt.reset) {
       var shadowsOn = !!settings.shadows;
+      /* BUG-097（2026-11-28.3，用户口径）：低画质下"打开阴影开关"是会让人困惑的操作 ——
+         低画质按设计不接收/不投射阴影，拨了开关画面也不会有任何变化。这里当场给一条提示，
+         避免玩家以为"阴影开关坏了"。切到中/高画质后阴影会自动恢复（见下方 quality 分支）。 */
+      if (evt.key === 'shadows' && settings.shadows && settings.quality === 'low' &&
+          MG.UI && MG.UI.toast) {
+        MG.UI.toast('低画质不渲染阴影：当前画质为「低」，阴影不会生效；切到「中」或「高」画质后自动恢复', 3400);
+      }
       /* 阴影的最终口径是"总开关 && 不是低画质"，必须与 build() 里的 needShadows
          以及 MazeView.applyQuality() 保持一致：只按总开关走的话，
          低画质下把阴影开关拨开，地面/墙体/天花板又会被设成接收阴影，
@@ -2166,9 +2201,14 @@
         if (rebuilt) Game._appliedQuality = settings.quality;
         if (evt.key === 'quality') {
           var qname = qualityLabel(settings.quality);
-          MG.UI.toast(rebuilt
+          var qmsg = rebuilt
             ? ('画质已切换为「' + qname + '」，立即生效')
-            : ('画质已切换为「' + qname + '」，但渲染器重建失败，请刷新页面'), 2400);
+            : ('画质已切换为「' + qname + '」，但渲染器重建失败，请刷新页面');
+          /* BUG-097：切到低画质且阴影开关还开着时，同样要说清楚"阴影暂时不生效"（与打开阴影时的提示同口径） */
+          if (settings.quality === 'low' && settings.shadows) {
+            qmsg = '画质已切换为「低」；低画质不渲染阴影，已打开的阴影开关暂不生效（切回「中/高」自动恢复）';
+          }
+          MG.UI.toast(qmsg, 3200);
         }
       }
       /* 下面三项与"渲染器要不要重建"是两件事，必须每次都按 MazeView 自己的档位比对：
@@ -2232,7 +2272,7 @@
          再走一次 set 就会重入本函数（perfMode → quality → …），
          注释里点名的"无限递归"风险就是这个；改成"直接应用"从结构上不可能递归。 */
     if (evt.key === 'perfMode' || evt.key === 'viewCull' || evt.key === 'quality' ||
-        evt.key === 'shadows' || evt.key === 'fog' || evt.reset) {
+        evt.key === 'shadows' || evt.key === 'shadowQuality' || evt.key === 'fog' || evt.reset) {
       /* BUG-081：fog 也在重算条件里 —— 只改 applyViewCullToLevel 的生效值而不在这里重算，
          关雾那一刻不会重新下发开关，远处的墙仍然是隐藏的（"改了但没生效"）。 */
       applyViewCullToLevel();

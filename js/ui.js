@@ -241,7 +241,7 @@
       'pause-menu', 'btn-resume', 'btn-restart', 'btn-settings-pause', 'btn-menu',
       'settings-panel', 'set-fov', 'val-fov', 'set-sensitivity', 'val-sensitivity',
       'set-invert-yaw', 'set-invert-pitch', 'set-speed', 'val-speed',
-      'set-quality-select', 'set-shadows', 'set-shadow-quality', 'set-fog',
+      'set-quality-select', 'set-shadows', 'set-shadow-quality', 'shadow-quality-hint', 'set-fog',
       // 性能三件套（2026-11-15）：漏在这里 = bindSwitch/setCheck 静默失效（el 缓存是唯一入口）
       'set-perf-mode', 'set-view-cull',
       'set-minimap-toggle', 'set-minimap-state',
@@ -1613,6 +1613,30 @@
     }
   }
 
+  /**
+   * 阴影质量的"当前是否生效"提示（BUG-097，2026-11-28.3）。
+   * 用户口径：低画质下打开阴影必须给提示；设置面板也要能看出这一项到底有没有起作用。
+   * 规则与 main.js 的阴影生效口径严格一致：生效 = 阴影开关打开 && 画质 ≠ 低。
+   * 生效时直接展示**当前贴图尺寸与阴影范围**（高清档 2048×2048 / ±18m，标准档 1024×1024 / ±30m），
+   * 这样"调了没反应"能立刻分辨是"没生效"还是"生效了但观感差异小"。
+   */
+  function syncShadowQualityHint(s) {
+    var sel = el['set-shadow-quality'];
+    var hint = el['shadow-quality-hint'];
+    var effective = !!s.shadows && s.quality !== 'low';
+    if (sel) sel.disabled = !effective;
+    if (!hint) return;
+    if (!s.shadows) {
+      hint.textContent = '当前未生效：先打开上面的「阴影」开关';
+    } else if (s.quality === 'low') {
+      hint.textContent = '当前未生效：低画质不渲染阴影，切到「中」或「高」画质后自动生效';
+    } else if (s.shadowQuality === 'high') {
+      hint.textContent = '当前生效：阴影贴图 2048×2048（范围 ±18m，近处更细）';
+    } else {
+      hint.textContent = '当前生效：阴影贴图 1024×1024（范围 ±30m）；有锯齿时切「高清」';
+    }
+  }
+
   /** 把设置值写回 UI 控件 */
   function syncSettingsUI() {
     var s = S.get();
@@ -1625,6 +1649,7 @@
     setCheck('set-invert-pitch', s.invertPitch);
     setCheck('set-shadows', s.shadows);
     setValue('set-shadow-quality', s.shadowQuality || 'standard');
+    syncShadowQualityHint(s);   // BUG-097：常驻显示"是否生效 / 生效的贴图尺寸与范围"
     setCheck('set-fog', s.fog);
     setCheck('set-minimap-toggle', s.minimap);
     setCheck('set-minimap-coins', s.minimapCoins);

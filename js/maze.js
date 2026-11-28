@@ -253,7 +253,12 @@
         if (x % 2 === 1 && y % 2 === 0) candidates.push([x, y]); // 横墙候选
       }
     }
-    var count = Math.floor(candidates.length * (extraRatio || 0.06));
+    /* BUG-093（2026-11-28.2）：显式传 0（"完全不打环"）必须生效 ——
+       `extraRatio || 0.06` 会把 0 当假值吞成默认 6%。只对"非数值"回落默认，并钳到 0..1。 */
+    var ratio = (typeof extraRatio === 'number' && isFinite(extraRatio)) ? extraRatio : 0.06;
+    if (ratio < 0) ratio = 0;
+    if (ratio > 1) ratio = 1;
+    var count = Math.floor(candidates.length * ratio);
     for (var i = 0; i < count && candidates.length; i++) {
       var k = Math.floor(rng() * candidates.length);
       var c = candidates.splice(k, 1)[0];
@@ -348,14 +353,21 @@
         pool.push({ x: x, y: y });
       }
     }
-    // 门槛过高导致候选为空（例如人为把 ratio 设成 1 而最远格恰好不可用）：退化为全局最远格
+    /* BUG-092（2026-11-28.2）：门槛过高导致候选为空（例如把 ratio 设成 1，而最远格恰好
+       是被 carveLoops 打通的偶数坐标）时，兜底也**只在奇数/奇数的单元格中心里**取最远，
+       保持"终点永远在格心"的口径（旧写法取全局最远格，可能落在走廊中间）。
+       生成器保证奇数/奇数通路格存在，所以这里不会取空。 */
     if (pool.length === 0) {
       var best = null, bestD = -1;
-      for (i = 0; i < dist.length; i++) {
-        if (dist[i] > bestD) { bestD = dist[i]; best = i; }
+      for (var yy = 1; yy < size - 1; yy += 2) {
+        for (var xx = 1; xx < size - 1; xx += 2) {
+          var idx2 = yy * size + xx;
+          if (maze.grid[idx2] !== 0) continue;
+          if (dist[idx2] > bestD) { bestD = dist[idx2]; best = { x: xx, y: yy }; }
+        }
       }
       if (best === null) return { start: start, end: corner };
-      return { start: start, end: { x: best % size, y: (best - (best % size)) / size } };
+      return { start: start, end: { x: best.x, y: best.y } };
     }
 
     var rng = mulberry32(hashString(String(maze.seed == null ? '' : maze.seed) + '#end'));
@@ -521,7 +533,7 @@
    * @returns {{color:number, emissive:number, emissiveIntensity:number}}
    */
   function coinStyle(colorMode) {
-    /* 2026-11-28.2（用户口径：光要打到墙上，但**金币本身不能过爆**）：
+    /* 2026-11-28.1（用户口径：光要打到墙上，但**金币本身不能过爆**）：
        金币现在会向周围投出真实点光源（见 coinLightStyle），本体自发光因此**下调**一档，
        否则"自发光 + 被自己照亮"叠加会糊成一个白点。 */
     if (colorMode === 'light') {
@@ -531,7 +543,7 @@
   }
 
   /**
-   * 金币"光溢出"光源的样式（2026-11-28.2）。
+   * 金币"光溢出"光源的样式（2026-11-28.1）。
    * 用户口径：金币自发光的光要**印在附近墙壁上**（形成反射光斑），但不能让金币本体过爆。
    * 做法：维护一个**固定大小**的点光源池（`COIN_LIGHT_POOL` 盏），每帧只把它们分配给
    * 离玩家最近的少数未拾取金币 —— 困难档 60 枚金币也只常驻 2 盏灯（每枚一盏会在手机上直接掉帧）。
@@ -1037,7 +1049,7 @@
       this.coinGlowMaterial = coinGlowMat;
     }
 
-    /* ---------- 金币光溢出（2026-11-28.2，用户口径：光要印在墙上） ----------
+    /* ---------- 金币光溢出（2026-11-28.1，用户口径：光要印在墙上） ----------
        常驻 `COIN_LIGHT_POOL` 盏点光源，每帧把最近的金币分配给它们（见 update）。
        之所以"常驻"而不是"按需 add/remove"：three.js 的材质着色器按场景灯光数编译，
        灯数变化会触发**整场景着色器重编译**（换关/拾取时卡一下）；固定灯数 + 只调 intensity
@@ -1154,10 +1166,23 @@
     var old = this.caps;
     if (old) {
       if (old.parent) old.parent.remove(old);
-      // 逐块释放几何；材质是共享的一份，单独释放（Group 上没有 material / dispose）
       disposeGroupGeometries(old);
-      if (old.material && typeof old.material.dispose === 'function') old.material.dispose();
       this.caps = null;
+    }
+    /* BUG-088（2026-11-28.2）：墙檐已改成 Group（每块一个 Mesh、**共享一份材质**），
+       Group 上没有 .material —— 旧写法 `old.material.dispose()` 是死分支，
+       真正的共享材质 this.capsMaterial 只被下一次覆盖、从不释放（BUG-040 的回归）。
+       在"低画质早退"之前统一释放，保证中/高 ⇄ 低反复切也不累积。 */
+    if (this.capsMaterial && typeof this.capsMaterial.dispose === 'function') {
+      try { this.capsMaterial.dispose(); } catch (e) { /* 个别内核 dispose 抛错不应影响重建 */ }
+    }
+    this.capsMaterial = null;
+    /* 墙檐块上的 capMesh 反引用也要清：它们指向已移除、几何已释放的旧 mesh，
+       而视距裁剪仍会写它们的 visible（对着孤儿对象做无用功）。 */
+    if (this.wallChunkMeshes) {
+      for (var wi = 0; wi < this.wallChunkMeshes.length; wi++) {
+        if (this.wallChunkMeshes[wi]) this.wallChunkMeshes[wi].capMesh = null;
+      }
     }
     if (this.quality === 'low') return;
     var chunks = this.wallChunks;
@@ -1317,13 +1342,20 @@
    * @param {number} [radiusCells] 自定义半径（不传用 VIEW_CULL_RADIUS_CELLS）
    * @returns {boolean} 生效后的开关状态
    */
-  MazeView.prototype.setViewCulling = function (enabled, radiusCells) {
+  MazeView.prototype.setViewCulling = function (enabled, radiusCells, anchorGx, anchorGy) {
     this.viewCullEnabled = !!enabled;
     if (typeof radiusCells === 'number' && radiusCells > 0) this.viewCullRadius = radiusCells;
     else if (!(this.viewCullRadius > 0)) this.viewCullRadius = VIEW_CULL_RADIUS_CELLS;
-    /* 立刻按最近一次已知玩家格重算（换档后不应等到玩家跨格才生效）。
-       已知格由 updateViewCulling 记录；没有记录时不猜（等主循环第一次调用）。 */
-    if (this._cullGx !== null && this._cullGx !== undefined) {
+    /* 立刻按"当前玩家格"重算（换档后不应等到玩家跨格才生效）。
+       BUG-087（2026-11-28.2）：优先用调用方传进来的**实时锚点** —— 关闭期间
+       _cullGx 不会更新（主循环那条分支被 viewCullEnabled 门控），走远后从设置里
+       打开裁剪，若按旧锚点/出生格重算，玩家自己所在区块会被判成"远处"而消失。
+       没有实时锚点时才退回"最近一次已知格"，最后才是出生格。 */
+    var gx = (typeof anchorGx === 'number' && isFinite(anchorGx)) ? anchorGx : null;
+    var gy = (typeof anchorGy === 'number' && isFinite(anchorGy)) ? anchorGy : null;
+    if (gx !== null && gy !== null) {
+      this.updateViewCulling(gx, gy, true);
+    } else if (this._cullGx !== null && this._cullGx !== undefined) {
       this.updateViewCulling(this._cullGx, this._cullGy, true);
     } else if (this.maze && this.maze.start) {
       /* 还没有玩家格记录（刚建好关卡就切开关）：用**出生格**当锚点。
@@ -1485,7 +1517,7 @@
       }
     }
 
-    /* 金币光溢出（2026-11-28.2）：光源颜色与基础强度随明暗切换 */
+    /* 金币光溢出（2026-11-28.1）：光源颜色与基础强度随明暗切换 */
     if (this.coinLights && this.coinLights.length) {
       var cls = coinLightStyle(this.colorMode);
       this.coinLightBase = cls.intensity;
@@ -1695,7 +1727,7 @@
   };
 
   /**
-   * 把光源池分配给"离焦点最近的未拾取金币"（2026-11-28.2）。
+   * 把光源池分配给"离焦点最近的未拾取金币"（2026-11-28.1）。
    * 复杂度 O(金币数 × 池大小)，困难档 61 枚 × 2，每 100ms 一次 —— 可忽略。
    * 超过 `distance` 的金币不分配（光源 intensity=0），避免远处金币无谓地占用灯。
    */

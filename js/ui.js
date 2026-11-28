@@ -576,12 +576,15 @@
         playClick();
       });
     }
-    // 复制种子
+    // 复制种子（BUG-084：只在真的复制成功时提示成功）
     if (el['btn-seed-copy']) {
       el['btn-seed-copy'].addEventListener('click', function () {
-        var v = (el['seed-input'] && el['seed-input'].value) || '（空）';
-        copyText((el['seed-input'] && el['seed-input'].value) || '');
-        toast('已复制种子：' + v);
+        var seedVal = (el['seed-input'] && el['seed-input'].value) || '';
+        var v = seedVal || '（空）';
+        copyText(seedVal, function (ok) {
+          if (ok) toast('已复制种子：' + v);
+          else toast('剪贴板不可用，请长按种子框手动复制');
+        });
         playClick();
       });
     }
@@ -2137,9 +2140,16 @@
        代价（如实记录、需真机确认观感）：玩家三角与路径线宽也会跟着放大，8× 下比 1× 粗一截。
        若真机上看着别扭，正确做法是**在动态层自己除一个 zoom** 保持屏幕尺寸，
        而不是改这里的坐标系（那会让标记与格子的相对位置漂移）。 */
+    /* BUG-080（2026-11-28.2）：动态层的像素比必须跟"当前渲染目标"走。
+       HUD 路径下 mapViewDpr 恒为初值 1（只有最大化地图的 withMapFullTarget 会赋值），
+       而 HUD 画布的后备存储是 size×dpr、静态层按 dpr 画 —— 继续乘 1 会让玩家三角 /
+       终点 / 寻路路径 / 边框缩到左上 1/dpr 大小（dpr=1 的桌面恰好看不出来）。
+       未缩放/平移时用 mapCacheDpr（HUD 恒属此类；最大化 1× 也与静态层同源，两者相等），
+       缩放/平移时才用最大化画布自己的 mapViewDpr。 */
+    var dynDpr = viewZoomed ? mapViewDpr : mapCacheDpr;
     mapCtx.setTransform(
-      mapViewDpr * mapViewZoom, 0, 0, mapViewDpr * mapViewZoom,
-      mapViewDpr * mapViewPanX, mapViewDpr * mapViewPanY
+      dynDpr * mapViewZoom, 0, 0, dynDpr * mapViewZoom,
+      dynDpr * mapViewPanX, dynDpr * mapViewPanY
     );
 
     /* ---------- 4) 动态元素 ---------- */
@@ -2548,8 +2558,12 @@
     var ratio = z1 / z0;
     /* 锚点缺失 / 非数值时退化为"以画布中心为锚点"，而不是让 NaN 顺着公式污染整个视图
        （一次坏事件就让地图永久画不出来，是这类手势代码最典型的线上事故）。 */
-    var px = isFinite(ax) ? Number(ax) : mapSize / 2;
-    var py = isFinite(ay) ? Number(ay) : mapSize / 2;
+    /* BUG-091（2026-11-28.2）：兜底锚点要用**当前渲染目标**的尺寸。mapSize 是 HUD 小地图的
+       逻辑尺寸（168/200 级），最大化画布可达 1000+；拿它的一半当"中心"会让缺参放大偏到左上，
+       再被 clampMapFullView 钳一下偏差更明显。正常捏合手势都显式传锚点，只有公开 API / 测试缺参。 */
+    var baseSize = (mapFullTarget && mapFullTarget.size > 0) ? mapFullTarget.size : mapSize;
+    var px = isFinite(ax) ? Number(ax) : baseSize / 2;
+    var py = isFinite(ay) ? Number(ay) : baseSize / 2;
     return setMapFullView(z1, px - (px - mapFullPanX) * ratio, py - (py - mapFullPanY) * ratio);
   }
 
@@ -3214,24 +3228,52 @@
     return null;
   }
 
-  function copyText(text) {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text);
+  /**
+   * 复制文本：**只在真的复制成功时**回调 true（BUG-084，2026-11-28.2）。
+   * 为什么不能像旧版那样"调完 API 就 return"：`navigator.clipboard.writeText()` 失败是
+   * Promise rejection（file:// 非安全上下文 / 权限被拒），同步 try/catch 根本抓不到；
+   * 旧实现随后无条件 toast「已复制」，玩家粘贴却是空的。这里按 dev.js 已验证的写法：
+   * ① clipboard Promise → 成功回调 true，拒绝再走同步退路；
+   * ② execCommand('copy') 的**返回值**才是成败判据；
+   * ③ 都不行时回调 false，由调用方如实提示（不再假装成功）。
+   * @param {string} text
+   * @param {Function} [onResult] 收到 true/false；异步情况下可能晚于本函数返回
+   */
+  function copyText(text, onResult) {
+    var settled = false;
+    function done(ok) {
+      if (settled) return;
+      settled = true;
+      if (typeof onResult === 'function') onResult(!!ok);
+    }
+    var cb = (typeof navigator !== 'undefined') ? navigator.clipboard : null;
+    if (cb && typeof cb.writeText === 'function') {
+      try {
+        var pr = cb.writeText(text);
+        if (pr && typeof pr.then === 'function') {
+          pr.then(function () { done(true); }, function () { done(copyFallback(text)); });
+          return;   // 结果由回调决定，不再往下走（避免"失败后又误报成功"）
+        }
+        done(true); // 极老实现可能返回 undefined：按成功处理（与 dev.js 同一口径）
         return;
-      }
-    } catch (e) { /* 继续降级 */ }
-    // 降级：临时 textarea
+      } catch (e) { /* 同步抛错（非安全上下文早期实现）→ 走退路 */ }
+    }
+    done(copyFallback(text));
+  }
+
+  /** 剪贴板不可用时的退路：临时 textarea + execCommand，返回是否真的复制成功 */
+  function copyFallback(text) {
     try {
       var ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
-      ta.style.opacity = '0';
+      ta.style.left = '-9999px';
       document.body.appendChild(ta);
       ta.select();
-      document.execCommand('copy');
+      var ok = !!(document.execCommand && document.execCommand('copy'));
       document.body.removeChild(ta);
-    } catch (e) { /* 忽略 */ }
+      return ok;
+    } catch (e) { return false; }
   }
 
   /** HTML 转义（排行榜种子等内容防注入） */

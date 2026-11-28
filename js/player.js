@@ -272,11 +272,21 @@
     var nd = Math.sqrt(dirX * dirX + dirZ * dirZ) || 1;
     dirX /= nd; dirZ /= nd;
 
-    var moved = this.tryMove(dirX * speed * dt, dirZ * speed * dt);
+    /* BUG-094（2026-11-28.2）：脚步 / 晃动 / 步数要按**实际位移**累加，不能按意图位移。
+       tryMove 在贴墙滑行、逐轴补偿时可能只挪了很小一段（甚至只挪一个轴），却仍然返回 true；
+       旧写法把整段 speed*dt 记成"走了这么远"，于是贴着墙几乎不动也满速出脚步声、
+       晃动满速推进，成绩里的 this.steps 也被虚增。
+       ratio = 实际位移 / 意图位移：正常直走为 1（与原行为逐帧一致），被挡时按比例衰减。 */
+    var px0 = this.pos.x, pz0 = this.pos.z;
+    var intended = speed * dt;
+    var moved = this.tryMove(dirX * intended, dirZ * intended);
     if (moved) {
+      var ddx = this.pos.x - px0, ddz = this.pos.z - pz0;
+      var actual = Math.sqrt(ddx * ddx + ddz * ddz);
+      var ratio = intended > 1e-6 ? Math.min(1, actual / intended) : 0;
       // 头部晃动 + 脚步
-      this.bobPhase += dt * (9.0 * (settings.moveSpeed || 1));
-      this.accumulateSteps(speed * dt, settings);
+      this.bobPhase += dt * (9.0 * (settings.moveSpeed || 1)) * ratio;
+      this.accumulateSteps(actual, settings);
     }
   };
 
@@ -380,17 +390,23 @@
     var speed = this.autoSpeed * (settings.moveSpeed || 1) * 1.05;
     var step = Math.min(speed * dt, dist);
     var nd = dist || 1;
+    /* BUG-094（2026-11-28.2）：与手动移动同一口径 —— 按 tryMove 的**实际位移**
+       推动脚步/晃动，而不是按意图步长 step（贴墙角被顶住时实际位移会远小于 step）。 */
+    var ax0 = this.pos.x, az0 = this.pos.z;
     var moved = this.tryMove((dx / nd) * step, (dz / nd) * step);
 
     if (moved) {
       this._stuckCount = 0;
+      var adx = this.pos.x - ax0, adz = this.pos.z - az0;
+      var actual = Math.sqrt(adx * adx + adz * adz);
+      var ratio = step > 1e-6 ? Math.min(1, actual / step) : 0;
       /* 晃动幅度按与手动移动（updateManual 的移动分支）同一口径恢复：
          幅度在 syncCamera 里要乘 _bobDamping 才可见，而站定约 0.17 秒就把它衰减到 0。
          不在这里恢复的话，"站定 → 开道具面板 → 点寻路"这条常态路径全程看不到晃动，
          与下面推进 bobPhase 的意图不符（自动寻路也是"在走路"）。 */
       this._bobDamping = Math.min(1, this._bobDamping + dt * 4);
-      this.bobPhase += dt * 10.5;
-      this.accumulateSteps(step, settings);
+      this.bobPhase += dt * 10.5 * ratio;
+      this.accumulateSteps(actual, settings);
       // 距离限制：按网格步数计量（相邻两格 = 1 步），到点即停
       if (this.autoLimit != null && this.trackAutoCells() >= this.autoLimit) {
         this.stopByLimit();

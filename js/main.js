@@ -175,7 +175,7 @@
    * 阴影贴图一旦分配，尺寸就固定了：必须丢弃 map，让下一次渲染按新尺寸重新分配。
    */
   /**
-   * 阴影贴图边长（2026-11-28.2）。
+   * 阴影贴图边长（2026-11-28.1）。
    * 口径：低画质固定 512（低画质本就不追求阴影）；其余看「阴影质量」设置：
    * standard = 1024（原行为）、high = 2048。
    * 用户反馈"高画质下阴影边缘锯齿明显"—— 单纯加大贴图只是一半，
@@ -254,10 +254,17 @@
 
     var oldRenderer = Game.renderer;
     Game.renderer = renderer;
-    if (oldRenderer && oldRenderer.dispose) {
-      try { oldRenderer.dispose(); } catch (e) { /* 旧上下文释放失败无所谓 */ }
+    if (oldRenderer) {
+      try {
+        if (oldRenderer.dispose) oldRenderer.dispose();
+        /* BUG-089（2026-11-28.2）：dispose() 只摘监听、清缓存，**不释放 GL 上下文**。
+           旧画布已被 replaceChild 摘除，这里再显式丢上下文，避免反复切画质/开关性能模式
+           把 WebGL 上下文累积到浏览器上限（控制台会出现 Too many active WebGL contexts）。
+           旧画布已不是当前画布，bindContextLoss 的 canvas 守卫会忽略它后续事件，
+           不会误触 BUG-029 的上下文恢复流程。 */
+        if (oldRenderer.forceContextLoss) oldRenderer.forceContextLoss();
+      } catch (e) { /* 旧上下文释放失败无所谓 */ }
     }
-
     resetShadowMaps();
     bindContextLoss(newCanvas);
     Game._renderErrLogged = false;
@@ -445,8 +452,13 @@
 
     var oldRenderer = Game.renderer;
     Game.renderer = renderer;
-    if (oldRenderer && oldRenderer.dispose) {
-      try { oldRenderer.dispose(); } catch (e) { /* 旧上下文已废弃，释放失败无所谓 */ }
+    if (oldRenderer) {
+      try {
+        if (oldRenderer.dispose) oldRenderer.dispose();
+        /* BUG-089（2026-11-28.2）：与 rebuildRenderer 同一处理。这里旧上下文通常已经丢了，
+           forceContextLoss 是幂等的"确认丢弃"，同时覆盖"恢复后再次重建"的那条路径。 */
+        if (oldRenderer.forceContextLoss) oldRenderer.forceContextLoss();
+      } catch (e) { /* 旧上下文已废弃，释放失败无所谓 */ }
     }
 
     resetShadowMaps();
@@ -527,7 +539,7 @@
     var sun = new THREE.DirectionalLight(0xffffff, (settings.quality === 'low' ? 0.7 : 1.1) * scale);
     sun.position.set(30, 60, 20);
     sun.castShadow = !!settings.shadows;
-    /* 阴影相机覆盖范围（2026-11-28.2）：从 ±60m 收紧到 ±30m。
+    /* 阴影相机覆盖范围（2026-11-28.1）：从 ±60m 收紧到 ±30m。
        原因：sun 现在**跟随玩家**（updateSunShadow 每帧把光源与 target 移到玩家附近），
        覆盖范围一大，同样的阴影贴图摊到更大面积上 → 每 texel 更粗 → 阴影边缘锯齿。
        ±30m 足够覆盖玩家周围 60m 见方的区域，再远有雾遮挡，缩放后每 texel 提升约 4 倍。 */
@@ -579,7 +591,7 @@
   }
 
   /**
-   * 阴影相机跟随玩家（2026-11-28.2）。
+   * 阴影相机跟随玩家（2026-11-28.1）。
    * 原实现 sun 固定在 (30,60,20)、目标固定在原点、阴影相机 ±60m ——
    * 在 121×121（242m 见方）里只覆盖中心一小块，远处根本没有阴影；
    * 而覆盖 120m 又让 1024 贴图每 texel 约 5.8cm，高画质下阴影边缘锯齿明显。
@@ -1207,6 +1219,8 @@
     if (Game.state !== 'playing' || !Game.player) return;
     Game.itemPanelOpen = true;
     Game.state = 'paused'; // 暂停游戏逻辑（计时停止）
+    /* BUG-083（2026-11-28.2）：道具面板同样盖住最大化地图，打开时先收起（理由同 pauseGame）。 */
+    if (MG.UI && MG.UI.closeMapFull && MG.UI.isMapFullOpen && MG.UI.isMapFullOpen()) MG.UI.closeMapFull();
     if (Game.input) Game.input.exitPointerLock();
     // 道具面板遮罩覆盖全屏，HUD 一起隐藏：否则 HUD 上的暂停按钮仍可点，
     // 但 pauseGame 因 state 已是 paused 直接返回，点了没反应
@@ -1307,6 +1321,9 @@
     }
     if (Game.itemPanelOpen) return;
     Game.state = 'paused';
+    /* BUG-083（2026-11-28.2）：暂停菜单 / 设置面板都是 z-40 覆盖层，会盖住 z-10 的最大化地图。
+       打开它们时先收起地图，避免"看不见的地图还占着 ESC 第一下"、"返回后地图诡异地还在"。 */
+    if (MG.UI && MG.UI.closeMapFull && MG.UI.isMapFullOpen && MG.UI.isMapFullOpen()) MG.UI.closeMapFull();
     if (Game.input) Game.input.exitPointerLock();
     /* BUG-066：暂停后画面就静止了，主循环不再逐帧渲染；这里补一次脏标记，
        保证画布上留下的是"按下暂停那一刻"的准确画面，而不是上上帧。 */
@@ -1322,6 +1339,10 @@
   function resumeGame() {
     if (Game.state !== 'paused') return;
     if (Game.itemPanelOpen) return; // 道具面板打开期间不恢复
+    /* BUG-095（2026-11-28.2）：开发者面板开着时不允许经 resumeGame 恢复对局。
+       正常路径由 onPause 的 Dev 分支负责"关面板 → 回暂停菜单"；这里是纵深防御，
+       防止未来新增的调用方绕过按键链直接调 resumeGame 把对局在面板背后恢复。 */
+    if (MG.Dev && MG.Dev.isOpen && MG.Dev.isOpen()) return;
     // 画面已丢失（切后台被系统回收）：不要进入"看得见 HUD、看不见场景"的盲走状态，
     // 先走上下文恢复流程；恢复成功后玩家再点一次继续即可（BUG-029）
     if (isContextLostNow()) {
@@ -1822,7 +1843,7 @@
       // 3) 计时
       Game.elapsed += dt;
 
-      // 3.5) 阴影相机跟随玩家（2026-11-28.2：阴影贴图利用率 + 消除锯齿的关键一半）
+      // 3.5) 阴影相机跟随玩家（2026-11-28.1：阴影贴图利用率 + 消除锯齿的关键一半）
       updateSunShadow();
 
       // 4) 场景动画（focus 供"金币光溢出"挑选最近的金币）
@@ -2017,9 +2038,17 @@
   function applyViewCullToLevel() {
     if (!Game.mazeView || typeof Game.mazeView.setViewCulling !== 'function') return false;
     var s = MG.Settings.get();
-    var on = !!(s.viewCull || s.perfMode);
+    /* BUG-081（2026-11-28.2）：视距裁剪的 45 格（90m）半径整套推导以"远处的墙已被雾吃掉"
+       为前提（95% 消光约 58m）。但 `viewCull` 与 `fog` 是设置面板里两个独立开关，
+       关雾时再硬裁远处墙体，就是一圈没有任何遮罩的"虚空边界"（困难档尤其明显）。
+       所以关雾时退化为纯视锥剔除：不主动裁远处的墙。
+       BUG-087：打开时把**当前玩家格**一起传下去。关闭期间 _cullGx 不会更新，
+       走远后从设置里打开会按旧锚点（甚至出生格）重算，把玩家所在区块判成"远处"藏掉。 */
+    var on = !!(s.viewCull || s.perfMode) && !!s.fog;
     if (Game.state === 'replay') on = false;
-    return Game.mazeView.setViewCulling(on);
+    var g = (Game.player && typeof Game.player.getGrid === 'function') ? Game.player.getGrid() : null;
+    if (g) { Game._cullCellX = g.x; Game._cullCellY = g.y; }
+    return Game.mazeView.setViewCulling(on, undefined, g ? g.x : undefined, g ? g.y : undefined);
   }
 
   /**
@@ -2067,7 +2096,7 @@
       }
     }
 
-    // 阴影质量（2026-11-28.2）：换档只需重设 mapSize（applyQualityToSun 内部会 dispose 旧 map
+    // 阴影质量（2026-11-28.1）：换档只需重设 mapSize（applyQualityToSun 内部会 dispose 旧 map
     // 让下一次渲染按新尺寸重建），不重建关卡、不丢进度。
     if (evt.key === 'shadowQuality' || evt.reset) {
       applyQualityToSun(settings);
@@ -2203,7 +2232,9 @@
          再走一次 set 就会重入本函数（perfMode → quality → …），
          注释里点名的"无限递归"风险就是这个；改成"直接应用"从结构上不可能递归。 */
     if (evt.key === 'perfMode' || evt.key === 'viewCull' || evt.key === 'quality' ||
-        evt.key === 'shadows' || evt.reset) {
+        evt.key === 'shadows' || evt.key === 'fog' || evt.reset) {
+      /* BUG-081：fog 也在重算条件里 —— 只改 applyViewCullToLevel 的生效值而不在这里重算，
+         关雾那一刻不会重新下发开关，远处的墙仍然是隐藏的（"改了但没生效"）。 */
       applyViewCullToLevel();
       if (evt.key === 'perfMode' || evt.key === 'viewCull') lastMapDraw = 999;
       if (MG.UI && MG.UI.syncSettingsUI) MG.UI.syncSettingsUI();
@@ -2330,10 +2361,12 @@
     Game.input.onPause = function () {
       // 签到面板开启时：ESC / P 先关面板（与道具面板、设置面板一致的手感）
       if (MG.Checkin && MG.Checkin.isPanelOpen && MG.Checkin.isPanelOpen()) { MG.Checkin.closePanel(); return; }
-      /* 最大化地图（M2/M3）开着时：ESC / P 先收起它，**不暂停**（用户要求：最大化期间不暂停）。
-         顺序按设计文档：签到 → 全屏地图 → 道具面板 → 设置 → 回放 → 暂停/继续。
-         注意它必须在下面"暂停/继续"之前，否则 ESC 会直接把对局暂停掉、地图还浮在上面。 */
-      if (MG.UI && MG.UI.isMapFullOpen && MG.UI.isMapFullOpen()) { MG.UI.closeMapFull(); return; }
+      /* BUG-095（2026-11-28.2）：开发者面板也是"会暂停对局的全屏覆盖层"。
+         以前 ESC 会落到最后的 resumeGame()，而 resumeGame 里的 show('hud') 会经
+         Dev.onScreenShown 把面板**静默**关掉 —— 结果不是"关面板、回暂停菜单"，
+         而是直接把对局恢复起来，与设置/道具/覆盖层的手感不一致。
+         这里显式交给 dev.close()（非静默关闭会按来源回到暂停菜单/胜利界面/主菜单）。 */
+      if (MG.Dev && MG.Dev.isOpen && MG.Dev.isOpen()) { if (MG.Dev.close) MG.Dev.close(); return; }
       // 道具面板开启时：ESC / P 键优先关闭面板（不弹暂停菜单、不恢复）
       if (Game.itemPanelOpen) { closeItemPanel(); return; }
       // 设置面板开启时：优先关闭它。否则 ESC 会走进下面的 resumeGame() 分支，
@@ -2346,6 +2379,13 @@
          对局就在主菜单背后继续跑，甚至后台走到终点触发结算，
          凭空写入排行榜 / 回放 / 钱包（正是 js/dev.js 打开面板前必须暂停那段注释警告过的情形）。 */
       if (MG.UI.isOverlayOpen && MG.UI.isOverlayOpen()) { MG.UI.backFromOverlay(); return; }
+      /* 最大化地图（M2/M3）开着时：ESC / P 先收起它，**不暂停**（用户要求：最大化期间不暂停）。
+         BUG-083（2026-11-28.2）：这一分支**必须排在所有覆盖层之后** —— `.map-full` 的
+         z-index 是 10，而暂停/道具/设置/商店等 `.screen` 是 40；地图被盖住时若先关看不见
+         的地图，玩家会觉得"按 ESC 没反应"，要按两下才关真正想关的界面。
+         另外 pauseGame / openItemPanel 打开面板时会主动 closeMapFull（见各自函数）——
+         双保险：结构上就不该出现"面板与地图叠在一起、上层却吃掉下层按键"的情况。 */
+      if (MG.UI && MG.UI.isMapFullOpen && MG.UI.isMapFullOpen()) { MG.UI.closeMapFull(); return; }
       if (Game.state === 'replay') exitReplay();
       else if (Game.state === 'playing') pauseGame();
       else if (Game.state === 'paused') resumeGame();

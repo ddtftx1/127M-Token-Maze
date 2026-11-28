@@ -254,6 +254,105 @@
     return false;
   }
 
+  /* ------------------------------------------------------------
+   * 半径感知的视线判定（BUG-085，2026-11-28.2）
+   * ------------------------------------------------------------
+   * 为什么不直接改共享的 lineOfSight()：lineOfSight() 的语义是"格心零宽视线"，
+   * player.js 的 markExplored() 正是靠它"能看见墙格"来标记已探索（见 BUG.md 的 R9）——
+   * 给它加玩家半径会破坏那个正确行为。但 simplify() 用同一份判定去裁拐点时，
+   * 口径必须与 player.js 的**圆 vs 矩形碰撞**一致，否则会裁出"格心连线可达、
+   * 玩家圆柱半径进不去"的直线（贴凸墙角被顶住/抽搐、光带压墙角棱边）。
+   * 这里按"玩家半径膨胀墙格 AABB"做线段-矩形距离判定；只有 simplify() 使用。
+   * ---------------------------------------------------------- */
+  /** 点到线段的最短距离平方 */
+  function pointSegDist2(px, py, x0, y0, x1, y1) {
+    var vx = x1 - x0, vy = y1 - y0;
+    var wx = px - x0, wy = py - y0;
+    var len2 = vx * vx + vy * vy;
+    var t = len2 > 1e-12 ? (wx * vx + wy * vy) / len2 : 0;
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+    var cx = x0 + t * vx, cy = y0 + t * vy;
+    return (px - cx) * (px - cx) + (py - cy) * (py - cy);
+  }
+
+  /** 点到轴对齐矩形的最短距离平方（点在矩形内为 0） */
+  function pointRectDist2(px, py, rx0, ry0, rx1, ry1) {
+    var nx = px < rx0 ? rx0 : (px > rx1 ? rx1 : px);
+    var ny = py < ry0 ? ry0 : (py > ry1 ? ry1 : py);
+    return (px - nx) * (px - nx) + (py - ny) * (py - ny);
+  }
+
+  /** 线段与轴对齐矩形是否相交（Liang-Barsky 裁剪） */
+  function segIntersectsRect(x0, y0, x1, y1, rx0, ry0, rx1, ry1) {
+    var t0 = 0, t1 = 1;
+    var dx = x1 - x0, dy = y1 - y0;
+    var p = [-dx, dx, -dy, dy];
+    var q = [x0 - rx0, rx1 - x0, y0 - ry0, ry1 - y0];
+    for (var i = 0; i < 4; i++) {
+      if (p[i] > -1e-12 && p[i] < 1e-12) {
+        if (q[i] < 0) return false;   // 与该边界平行且落在界外
+        continue;
+      }
+      var r = q[i] / p[i];
+      if (p[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+    return true;
+  }
+
+  /**
+   * 半径感知的视线判定：线段 (x0,y0)-(x1,y1)（网格坐标，格心为整数）到任何墙格
+   * AABB 的距离都 ≥ radiusCells 才算通畅 —— 等价于"玩家圆柱沿这条线走不会被墙挡住"。
+   * @param {Object} maze
+   * @param {number} x0 @param {number} y0 @param {number} x1 @param {number} y1
+   * @param {number} radiusCells 玩家半径（以格为单位；0.34m / CELL 2m = 0.17）
+   * @returns {boolean}
+   */
+  function lineOfSightForRadius(maze, x0, y0, x1, y1, radiusCells) {
+    if (!(radiusCells > 0)) return lineOfSight(maze, x0, y0, x1, y1);
+    var size = maze.size;
+    var r2 = radiusCells * radiusCells;
+    // 只扫"线段包围盒 + 半径 + 1 格余量"内的墙格：再远的墙不可能比这些更近
+    var minX = Math.floor(Math.min(x0, x1) - radiusCells) - 1;
+    var maxX = Math.ceil(Math.max(x0, x1) + radiusCells) + 1;
+    var minY = Math.floor(Math.min(y0, y1) - radiusCells) - 1;
+    var maxY = Math.ceil(Math.max(y0, y1) + radiusCells) + 1;
+    if (minX < 0) minX = 0;
+    if (minY < 0) minY = 0;
+    if (maxX > size - 1) maxX = size - 1;
+    if (maxY > size - 1) maxY = size - 1;
+    for (var gy = minY; gy <= maxY; gy++) {
+      for (var gx = minX; gx <= maxX; gx++) {
+        if (maze.grid[gy * size + gx] !== 1) continue;
+        // 格心 (gx,gy)、半宽 0.5 → 墙格 AABB
+        var rx0 = gx - 0.5, rx1 = gx + 0.5, ry0 = gy - 0.5, ry1 = gy + 0.5;
+        var d2;
+        if (segIntersectsRect(x0, y0, x1, y1, rx0, ry0, rx1, ry1)) {
+          d2 = 0;
+        } else {
+          /* 两个凸集（线段 × 矩形）的最短距离必在"顶点到对边"上取得：
+             线段两端点到矩形、矩形四角到线段，取最小即可。 */
+          d2 = Math.min(
+            pointRectDist2(x0, y0, rx0, ry0, rx1, ry1),
+            pointRectDist2(x1, y1, rx0, ry0, rx1, ry1),
+            pointSegDist2(rx0, ry0, x0, y0, x1, y1),
+            pointSegDist2(rx1, ry0, x0, y0, x1, y1),
+            pointSegDist2(rx0, ry1, x0, y0, x1, y1),
+            pointSegDist2(rx1, ry1, x0, y0, x1, y1)
+          );
+        }
+        if (d2 < r2) return false;
+      }
+    }
+    return true;
+  }
+
+  /** 简化路径用的玩家半径（格为单位）：与 player.js 的 this.radius = 0.34 保持一致 */
+  function simplifyRadiusCells() {
+    var cell = (MG.Maze && MG.Maze.CELL) ? MG.Maze.CELL : 2.0;
+    return cell > 0 ? 0.34 / cell : 0;
+  }
+
   /**
    * 简化路径：贪心地尝试用直线连接更远的点
    * @param {Object} maze
@@ -276,7 +375,8 @@
      * 从近往远逐格试，第一次失败处的前一格就是答案；而"沿路径可见"在整格墙体下
      * 基本是前缀性质（近处被墙挡住时更远处只会更被挡住）。
      * 万一出现"近处不可见、更远处反而可见"的非单调情形，前向扫描也只是**少跳一段**
-     * （多保留一个拐点），不会破坏正确性 —— 每条被采用的段都经过 lineOfSight 逐格校验，
+     * （多保留一个拐点），不会破坏正确性 —— 每条被采用的段都经过
+     * lineOfSightForRadius 校验（半径感知，BUG-085/2026-11-28.2），
      * 而且 protectedSet 的保护格仍然会被强制保留为途经点（见下面的 break 分支）。
      * 复杂度从 O(n²·L) 降到 O(Σ可见跨度·L)，实测困难档简化耗时降到毫秒级。 */
     while (i < path.length - 1) {
@@ -288,7 +388,7 @@
           if (protectedSet[mid.y * maze.size + mid.x]) break;
         }
         var to = path[j + 1];
-        if (!lineOfSight(maze, path[i].x, path[i].y, to.x, to.y)) break;
+        if (!lineOfSightForRadius(maze, path[i].x, path[i].y, to.x, to.y, simplifyRadiusCells())) break;
         j++;
       }
       out.push(path[j]);
@@ -618,6 +718,7 @@
     bfs: bfs,
     simplify: simplify,
     lineOfSight: lineOfSight,
+    lineOfSightForRadius: lineOfSightForRadius,
     toWorldPath: toWorldPath,
     findWorldPath: findWorldPath,
     gridDistance: gridDistance,

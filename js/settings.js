@@ -36,7 +36,7 @@
     moveSpeed: 1.0,       // 移动速度倍率 0.5~2
     quality: 'mid',       // 画质 low | mid | high
     shadows: false,       // 阴影开关
-    /* 阴影质量（2026-11-28.2，用户口径：高画质下阴影边缘锯齿明显，要能调）：
+    /* 阴影质量（2026-11-28.1，用户口径：高画质下阴影边缘锯齿明显，要能调）：
        standard = 1024 阴影贴图（默认，与原行为一致）；high = 2048（更细，略耗性能）。
        低画质固定 512（由 main.js 的档位口径决定，不受本项影响 —— 低画质本来就不追求阴影质量）。 */
     shadowQuality: 'standard',
@@ -57,7 +57,14 @@
     autoPerformance: true, // 自动性能适配（低端机自动降画质）
     /* ── 2026-11-15 性能三件套的两个开关（用户逐项选定）── */
     perfMode: false,      // 性能模式（激进，默认关）：一键降级，聚合 quality→low + 关阴影 + 小地图降频 + 强制视距裁剪
-    viewCull: false       // 视距裁剪（默认关）：只绘制玩家附近的墙体；性能模式下**强制生效**但本字段不动
+    viewCull: false,      // 视距裁剪（默认关）：只绘制玩家附近的墙体；性能模式下**强制生效**但本字段不动
+    /* ── 性能模式的"开启前值"备份（BUG-082，2026-11-28.2）──
+       以前只存在内存 perfBackup 里，刷新页面后原值丢失，关闭开关只能恢复降级后的 low，
+       与设置面板「关闭后恢复原设置」的承诺不符。现在随设置一起落盘；
+       旧存档没有这两个字段 → 保持默认空值（等价于"没有备份"），无需迁移。
+       '' / null = 当前没有备份（性能模式没开，或已正常关闭）。 */
+    perfPrevQuality: '',  // 开性能模式前的画质：'' 无备份 | low | mid | high
+    perfPrevShadows: null // 开性能模式前的阴影：null 无备份 | true | false
   };
 
   /** 当前设置（深拷贝默认值） */
@@ -108,9 +115,10 @@
     }
     // 自动性能适配：低端设备首次进入时自动降低画质
     if (settings.autoPerformance) autoDetectPerformance();
-    /* 读盘自愈（性能模式）：存档里 perfMode=true 但 quality/shadows 不是降级值
-       （手改档 / 半截写入 / 旧版本遗留）时，按性能模式的口径重新降级一次，
-       并把"档里原本的值"记为备份 —— 于是关掉开关时回到的是存档写的值而不是出厂值。 */
+    /* 读盘自愈（性能模式，BUG-082）：存档里 perfMode=true 时按口径重新降级一次；
+       "开启前值"优先取存档里持久化的 perfPrev*（跨刷新可恢复原画质）；
+       升级前的老存档没有备份字段 → perfBackup 为空，关闭时回落到出厂 mid/关，
+       不会再出现"关掉开关却还是 low"。 */
     if (settings.perfMode) enterPerfMode();
     return settings;
   }
@@ -146,6 +154,10 @@
        否则会出现"设置里明明是关的，行为却按开算"这类无法复现的怪现象。 */
     if (typeof data.perfMode === 'boolean') settings.perfMode = data.perfMode;
     if (typeof data.viewCull === 'boolean') settings.viewCull = data.viewCull;
+    /* BUG-082："开启前值"备份同样走类型守卫：只有合法枚举 / 布尔/null 才接受，
+       手改档写进来的一律忽略（保持"无备份"）。 */
+    if (['', 'low', 'mid', 'high'].indexOf(data.perfPrevQuality) >= 0) settings.perfPrevQuality = data.perfPrevQuality;
+    if (typeof data.perfPrevShadows === 'boolean' || data.perfPrevShadows === null) settings.perfPrevShadows = data.perfPrevShadows;
   }
 
   /** 低端设备自动降配：内存/核心数偏低时降低画质与像素比 */
@@ -179,12 +191,14 @@
    *   ② 记住打开前的值，关闭时恢复；
    *   ③ 不静默改存档里的其它字段。
    *
-   * 为什么"备份"只放在内存、不落盘：
-   *   往存档里塞 perfPrevQuality / perfPrevShadows 两个隐藏字段属于**结构变更**，
-   *   而本项目的存档结构变更历史上出过一串 BUG（见交接书 §3.2）。代价是
-   *   "开了性能模式之后刷新页面、再关掉"只能恢复出厂画质（mid/关）——
-   *   这一点在交付报告里如实标注，不做隐瞒；设置面板里两项都是可见可改的，
-   *   玩家不会被困在低画质里。
+   * 为什么"备份"现在改为**落盘**（BUG-082，2026-11-28.2）：
+   *   旧实现只把 perfBackup 放在内存，`开了性能模式 → 刷新页面 → 再关掉` 时原值已丢，
+   *   只能恢复降级后的 low —— 与设置面板「关闭后恢复原设置」的承诺不符。
+   *   现在把"开启前值"写进 perfPrevQuality / perfPrevShadows 两个字段随设置一起落盘。
+   *   风险控制（本项目的存档结构变更历史上出过一串 BUG）：① 旧存档没有这两个字段
+   *   → 保持默认空值，等价于"无备份"，**无需迁移**；② 读盘侧走类型守卫（只认合法枚举
+   *   /布尔/null），手改档写坏只会退化成"无备份"；③ 正常关闭/手动改画质/重置都会清空它们，
+   *   不会把上一次的备份残留到下一次开启。
    * ── 为什么级联不调用 S.set('quality', ...) ──
    *   setSetting 末尾会无条件 emit；在 set('perfMode') 的处理里再 set('quality')
    *   就会重入 onSettingChanged。虽然只要不在 quality 分支里回写 perfMode 就不会
@@ -194,9 +208,30 @@
   /** 性能模式打开前的 {quality, shadows}；null = 当前没开性能模式 / 备份已消费 */
   var perfBackup = null;
 
-  /** 进入性能模式：记录旧值并降级（只动 quality / shadows 两个字段） */
+  /** "开启前值"备份是否可用（读盘侧类型守卫，与 mergeValidated 同一口径） */
+  function validPerfPrev(q, sh) {
+    return (['low', 'mid', 'high'].indexOf(q) >= 0) && typeof sh === 'boolean';
+  }
+
+  /**
+   * 进入性能模式：记录旧值并降级（只动 quality / shadows 两个字段）。
+   * BUG-082：优先取存档里持久化的 perfPrev*（跨刷新可恢复）；没有持久备份时，
+   * 只有"此刻确实是非降级值"才把此刻的值记为备份并落盘 ——
+   * 读盘自愈路径下此刻可能已经是 low（升级前的老存档），那种情况保持 perfBackup=null，
+   * 让 exitPerfMode 回落到出厂 mid/关，绝不把 low 当成"开启前值"。
+   */
   function enterPerfMode() {
-    if (!perfBackup) perfBackup = { quality: settings.quality, shadows: settings.shadows };
+    if (!perfBackup) {
+      if (validPerfPrev(settings.perfPrevQuality, settings.perfPrevShadows)) {
+        perfBackup = { quality: settings.perfPrevQuality, shadows: settings.perfPrevShadows };
+      } else if (settings.quality !== 'low' || settings.shadows !== false) {
+        perfBackup = { quality: settings.quality, shadows: settings.shadows };
+        settings.perfPrevQuality = perfBackup.quality;
+        settings.perfPrevShadows = perfBackup.shadows;
+      } else {
+        perfBackup = null;   // 老存档：已在降级态、无备份 → 关闭时回落出厂值
+      }
+    }
     settings.quality = 'low';
     settings.shadows = false;
   }
@@ -211,6 +246,9 @@
       settings.shadows = DEFAULT_SETTINGS.shadows;
     }
     perfBackup = null;
+    // 备份已消费：清掉落盘副本，避免残留到下一次开启
+    settings.perfPrevQuality = '';
+    settings.perfPrevShadows = null;
   }
 
   /** 当前是否有性能模式的备份（测试 / 排错用；只读） */
@@ -237,6 +275,9 @@
         (settings.quality !== 'low' || settings.shadows !== false)) {
       settings.perfMode = false;
       perfBackup = null;
+      // BUG-082：落盘备份也要清，否则下次开性能模式会"恢复"到更早一次的旧值
+      settings.perfPrevQuality = '';
+      settings.perfPrevShadows = null;
     }
     // 性能模式的一键降级 / 恢复（见上方注释）
     if (key === 'perfMode') {
@@ -496,7 +537,14 @@
         try { global.localStorage.removeItem(RECORD_KEY); } catch (e2) { /* 隐私模式等：忽略 */ }
         return {};
       }
-      return (v.records && typeof v.records === 'object') ? v.records : {};
+      /* BUG-090（2026-11-28.2）：嵌套的 records 也必须**不是数组** —— 数组的 typeof
+         同样是 'object'，原样返回后 rec[diff]=... 只是给数组挂非下标属性，
+         JSON.stringify 会把它丢掉（写回仍是 records:[]），成绩从此刻起"每次都是新纪录、
+         刷新即消失"。顶层数组已有同族守卫（见上），这里补齐嵌套层。 */
+      var r = v.records;
+      if (!r || typeof r !== 'object') return {};
+      if (Object.prototype.toString.call(r) === '[object Array]') return {};
+      return r;
     } catch (e) { return {}; }
   }
   function saveRecords(rec) {

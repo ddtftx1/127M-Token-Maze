@@ -622,6 +622,11 @@
   }
 
   function rewardPreviewHtml(plan, reward) {
+    /* BUG-086（2026-11-28.2）：时钟异常不是"已签到"，奖励行必须说实话，
+       否则同一屏会出现"系统时间异常"+"今日已签到"两句互相打脸的话。 */
+    if (plan.reason === 'clock' && !plan.canClaim) {
+      return '系统时间异常，今日签到暂不可用';
+    }
     if (!plan.canClaim || !reward) {
       return '今日已签到，明天 00:00 后可再次签到';
     }
@@ -655,13 +660,17 @@
 
     shieldLineHtml(plan.shields);
 
-    // 7 格
+    /* BUG-086（2026-11-28.2）：`i === pos` 只有"今天确实已签（reason === 'already'）"
+       才画成 done。时钟异常（reason === 'clock'）只是被拦截、并没有签上，旧写法
+       `(claimed || !plan.canClaim)` 会把它也画成"已签"，与按钮/角标的"系统时间异常"
+       自相矛盾（BUG-060 只修了入口角标，面板正文漏了）。clock 用 future 的锁样式
+       表示"今日不可签"；i < pos 的已完成天仍保持 done。 */
     if (els['checkin-grid']) {
       var html = '';
       for (var i = 1; i <= CYCLE; i++) {
         var state;
         if (i < pos) state = 'done';
-        else if (i === pos) state = (claimed || !plan.canClaim) ? 'done' : 'today';
+        else if (i === pos) state = claimed ? 'done' : (plan.canClaim ? 'today' : 'future');
         else state = 'future';
         html += cellHtml(i, state, showStreak);
       }

@@ -236,7 +236,7 @@
       'compass-arrow', 'compass-dist', 'minimap', 'minimap-lock', 'minimap-lock-hint',
       // 最大化地图（M2/M3）：与 #hud 平级的独立层 + 小地图外框（点它 = 打开最大化）
       'minimap-wrap', 'map-full', 'map-full-inner', 'map-full-canvas', 'btn-map-full-close',
-      'map-full-zoom',
+      'map-full-zoom', 'map-full-zoom-ctrl', 'btn-map-zoom-in', 'btn-map-zoom-out',
       'joystick', 'joystick-knob', 'btn-items', 'btn-cancel-path', 'toast',
       'pause-menu', 'btn-resume', 'btn-restart', 'btn-settings-pause', 'btn-menu',
       'settings-panel', 'set-fov', 'val-fov', 'set-sensitivity', 'val-sensitivity',
@@ -2309,6 +2309,12 @@
   /** 最小 / 最大缩放倍数（用户口径 1×~8×） */
   var MAP_FULL_MIN_ZOOM = 1;
   var MAP_FULL_MAX_ZOOM = 8;
+  /* 缩放按钮 / 滚轮的每次步进（BUG-098，2026-11-29）。
+     按钮：1.25×/次 —— 1→1.25→1.56→…→8 约 10 步到头，点起来不累、也不会一下跳过太多。
+     滚轮：1.15×/次 —— 比按钮更细，转两格约 1.32×，接近地图类应用的手感。
+     两者都只作用在"倍数"上，锚点/钳制仍统一走 zoomMapFullAt，规则不会分叉。 */
+  var MAP_FULL_ZOOM_STEP = 1.25;
+  var MAP_FULL_WHEEL_STEP = 1.15;
   /**
    * 离屏静态缓存的像素比上限（2）。
    * ── 取舍（任务书要求给出实测数字，见 harness/perf-zoom-verify.js 的输出）──
@@ -2360,7 +2366,10 @@
       inner: el['map-full-inner'],
       canvas: el['map-full-canvas'],
       closeBtn: el['btn-map-full-close'],
-      zoomBadge: el['map-full-zoom']
+      zoomBadge: el['map-full-zoom'],
+      zoomCtrl: el['map-full-zoom-ctrl'],
+      zoomInBtn: el['btn-map-zoom-in'],
+      zoomOutBtn: el['btn-map-zoom-out']
     };
   }
 
@@ -2525,9 +2534,15 @@
   /** 倍数显示（口径 ④：角落显示当前倍数，如 2.4×；1× 时也显示 1.0×） */
   function updateMapFullZoomBadge() {
     var node = el['map-full-zoom'];
-    if (!node) return;
-    var txt = (Math.round(mapFullZoom * 10) / 10).toFixed(1) + '×';
-    if (node.textContent !== txt) node.textContent = txt;
+    if (node) {
+      var txt = (Math.round(mapFullZoom * 10) / 10).toFixed(1) + '×';
+      if (node.textContent !== txt) node.textContent = txt;
+    }
+    /* BUG-098（2026-11-29）：缩放按钮在 1× / 8× 边界置灰，让玩家一眼看出"点到头了"。
+       这里维护而不是在每个写入口各写一遍 —— setMapFullView 是唯一写入口，
+       而它每次都调本函数，所以边界状态永远不会和真实倍数漂移。 */
+    if (el['btn-map-zoom-in']) el['btn-map-zoom-in'].disabled = mapFullZoom >= MAP_FULL_MAX_ZOOM - 1e-9;
+    if (el['btn-map-zoom-out']) el['btn-map-zoom-out'].disabled = mapFullZoom <= MAP_FULL_MIN_ZOOM + 1e-9;
   }
 
   /** 立刻用最近一次小地图参数重画一帧（缩放 / 平移是纯绘制变换，改完必须马上可见） */
@@ -2590,6 +2605,20 @@
     var px = isFinite(ax) ? Number(ax) : baseSize / 2;
     var py = isFinite(ay) ? Number(ay) : baseSize / 2;
     return setMapFullView(z1, px - (px - mapFullPanX) * ratio, py - (py - mapFullPanY) * ratio);
+  }
+
+  /**
+   * 以"当前视口中心"为锚点缩放（BUG-098，2026-11-29）。
+   * 缩放按钮用它：按钮没有光标位置，以画面中心为锚点最符合直觉；
+   * 滚轮/捏合则各自传自己的锚点（光标 / 两指中点），三条入口共用 zoomMapFullAt。
+   * @param {number} factor 倍数增量（>1 放大，<1 缩小）
+   */
+  function zoomMapFullByCenter(factor) {
+    if (!mapFullTarget || !mapFullTarget.size) {
+      return { zoom: mapFullZoom, panX: mapFullPanX, panY: mapFullPanY };
+    }
+    var mid = mapFullTarget.size / 2;
+    return zoomMapFullAt(factor, mid, mid);
   }
 
   /**
@@ -2840,6 +2869,45 @@
       });
     }
     bindMapFullGestures(refs);
+    bindMapFullZoomControls(refs);
+  }
+
+  /**
+   * 缩放按钮（BUG-098，2026-11-29）。
+   * 为什么需要：缩放入口原先只有 PointerEvent 的"≥2 指针"分支 —— 桌面鼠标永远只有
+   * 1 个指针，触控板捏合也不产生双指 PointerEvent，所以电脑端只能拖、不能缩放。
+   * 这里给一对不依赖手势的按钮；手机双指捏合、桌面鼠标滚轮各自保持/新增。
+   *
+   * 事件收口（关键）：按钮在可拖动的地图本体（#map-full-inner）内部，必须把
+   * pointerdown / pointermove / pointerup / pointercancel / click 全部 stopPropagation，
+   * 否则"按一下"会被内层手势当成拖动开始、松手再触发"点地图收起"，按钮等于不可用。
+   */
+  function bindMapFullZoomControls(refs) {
+    var ctrl = refs && refs.zoomCtrl;
+    var inBtn = refs && refs.zoomInBtn;
+    var outBtn = refs && refs.zoomOutBtn;
+    if (!ctrl || !inBtn || !outBtn) return;
+    if (bindMapFullZoomControls.done) return;
+    bindMapFullZoomControls.done = true;
+    function stop(e) { if (e && e.stopPropagation) e.stopPropagation(); }
+    // 按钮上发出的一切指针 / 点击事件都挡在地图手势之外
+    ctrl.addEventListener('pointerdown', stop);
+    ctrl.addEventListener('pointermove', stop);
+    ctrl.addEventListener('pointerup', stop);
+    ctrl.addEventListener('pointercancel', stop);
+    ctrl.addEventListener('click', stop);
+    inBtn.addEventListener('click', function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      if (mapFullZoom >= MAP_FULL_MAX_ZOOM - 1e-9) return;   // 到顶：无操作（按钮已置灰）
+      playClick();
+      zoomMapFullByCenter(MAP_FULL_ZOOM_STEP);
+    });
+    outBtn.addEventListener('click', function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      if (mapFullZoom <= MAP_FULL_MIN_ZOOM + 1e-9) return;   // 到底：无操作（按钮已置灰）
+      playClick();
+      zoomMapFullByCenter(1 / MAP_FULL_ZOOM_STEP);
+    });
   }
 
   /**
@@ -3039,6 +3107,18 @@
     inner.addEventListener('pointermove', onMove);
     inner.addEventListener('pointerup', endPointer);
     inner.addEventListener('pointercancel', endPointer);
+
+    /* 鼠标滚轮缩放（BUG-098，2026-11-29）：桌面端最自然的放大方式；
+       触控笔记本的触控板双指滑动通常也会映射成 wheel 事件，等于一并照顾到。
+       以**光标位置**为锚点（地图类应用的通用手感）；passive:false 才能 preventDefault，
+       防止个别内核对可滚容器把滚轮当成滚动/缩放手势。 */
+    inner.addEventListener('wheel', function (e) {
+      if (!mapFullOpen) return;
+      var factor = (e.deltaY < 0) ? MAP_FULL_WHEEL_STEP : (1 / MAP_FULL_WHEEL_STEP);
+      var p = localPoint(e);
+      if (e.cancelable && e.preventDefault) e.preventDefault();
+      zoomMapFullAt(factor, p.x, p.y);
+    }, { passive: false });
   }
 
   /* ------------------------------------------------------------

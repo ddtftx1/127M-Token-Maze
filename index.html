@@ -174,6 +174,23 @@
              一旦吃指针，玩家就拖不动那一小块区域了。文案由 js/ui.js 的
              updateMapFullZoomBadge() 写（1× 也显示 "1.0×"，让玩家知道这张图能缩放）。 -->
       <div id="map-full-zoom" class="map-full-zoom" aria-live="off">1.0×</div>
+      <!-- 缩放按钮（BUG-098，2026-11-29）：桌面鼠标无法做双指捏合，触控板/触屏的双指
+           也不一定产生 PointerEvent 双指事件 —— 这里给一对不依赖手势的放大/缩小按钮。
+           图标用**内联 SVG**（不使用「＋/−」字形）：字形在不同系统/字体下宽高与基线
+           不一致、还会受全角半角影响；内联 SVG 任何 DPI 都锐利，且用 currentColor
+           跟随明暗主题。内联在 HTML 里也满足 file://（不需要 fetch，不违反项目硬约束）。
+           ⚠ 这两个按钮在可拖动的地图本体内部：js/ui.js 会阻止它们的 pointer/click 冒泡，
+             否则"按一下"会被当成拖动开始、松开再触发"点地图收起"。 -->
+      <div id="map-full-zoom-ctrl" class="map-full-zoom-ctrl">
+        <button id="btn-map-zoom-out" class="icon-btn map-full-zoom-btn" type="button"
+                title="缩小地图" aria-label="缩小地图">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M5 11h14v2H5z"/></svg>
+        </button>
+        <button id="btn-map-zoom-in" class="icon-btn map-full-zoom-btn" type="button"
+                title="放大地图" aria-label="放大地图">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M5 11h14v2H5z"/><path fill="currentColor" d="M11 5h2v14h-2z"/></svg>
+        </button>
+      </div>
     </div>
   </div>
 

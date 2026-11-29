@@ -911,6 +911,37 @@ html, body {
   pointer-events: none;
 }
 
+/* 缩放按钮组（BUG-098，2026-11-29）：贴地图右下角，与左下角的倍数徽标分工；
+   44×44 触控热区直接复用 .icon-btn。桌面鼠标 / 触屏笔记本都靠它缩放（手机仍可双指）。
+   颜色与倍数徽标同源（--zoom-fg / --zoom-bg），深/浅主题下都可读。 */
+.map-full-zoom-ctrl {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.map-full-zoom-btn {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  cursor: pointer;
+  color: var(--zoom-fg);
+  background: var(--zoom-bg);
+  border-color: var(--chip-border);
+}
+
+.map-full-zoom-btn svg { display: block; }
+
+/* 到 1× / 8× 边界时置灰（js/ui.js 的 updateMapFullZoomBadge 统一维护） */
+.map-full-zoom-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 /* 虚拟摇杆（左下） */
 .joystick {
   position: absolute;

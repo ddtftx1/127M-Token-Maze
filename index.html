@@ -114,7 +114,7 @@
       <div class="hud-buttons">
         <button id="btn-minimap" class="icon-btn" title="小地图 (M)"><span class="svg-icon" data-icon="map"></span></button>
         <button id="btn-fullscreen" class="icon-btn" title="全屏">⛶</button>
-        <button id="btn-settings-hud" class="icon-btn" title="设置">⚙</button>
+        <button id="btn-settings-hud" class="icon-btn" title="设置"><span class="svg-icon" data-icon="settings"></span></button>
         <button id="btn-pause" class="icon-btn" title="暂停 (P)"><span class="svg-icon" data-icon="pause"></span></button>
       </div>
     </div>
@@ -168,7 +168,7 @@
     <div id="map-full-inner" class="map-full-inner">
       <canvas id="map-full-canvas"></canvas>
       <button id="btn-map-full-close" class="icon-btn map-full-close" type="button"
-              title="收起地图 (V / ESC)">✖</button>
+              title="收起地图 (V / ESC)"><span class="svg-icon" data-icon="close"></span></button>
       <!-- 缩放倍数指示（用户 2026-11-15 口径 ④：角落显示当前倍数）。
            ⚠ 必须 pointer-events:none（见 CSS 的 .map-full-zoom）：它盖在地图左下角，
              一旦吃指针，玩家就拖不动那一小块区域了。文案由 js/ui.js 的
@@ -184,11 +184,11 @@
       <div id="map-full-zoom-ctrl" class="map-full-zoom-ctrl">
         <button id="btn-map-zoom-out" class="icon-btn map-full-zoom-btn" type="button"
                 title="缩小地图" aria-label="缩小地图">
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M5 11h14v2H5z"/></svg>
+          <span class="svg-icon" data-icon="zoomOut"></span>
         </button>
         <button id="btn-map-zoom-in" class="icon-btn map-full-zoom-btn" type="button"
                 title="放大地图" aria-label="放大地图">
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M5 11h14v2H5z"/><path fill="currentColor" d="M11 5h2v14h-2z"/></svg>
+          <span class="svg-icon" data-icon="zoomIn"></span>
         </button>
       </div>
     </div>
@@ -205,7 +205,7 @@
         <button id="btn-resume" class="primary-btn">继续游戏</button>
         <button id="btn-restart" class="secondary-btn">重新开始</button>
         <button id="btn-settings-pause" class="secondary-btn">设置</button>
-        <button id="btn-menu" class="secondary-btn">返回主菜单</button>
+        <button id="btn-menu" class="secondary-btn"><span class="svg-icon" data-icon="back"></span> 返回主菜单</button>
       </div>
     </div>
   </div>
@@ -363,7 +363,7 @@
       </div>
       <div class="btn-row">
         <button id="btn-settings-reset" class="secondary-btn">重置设置</button>
-        <button id="btn-settings-back" class="primary-btn">返回</button>
+        <button id="btn-settings-back" class="primary-btn"><span class="svg-icon" data-icon="back"></span> 返回</button>
       </div>
     </div>
   </div>
@@ -384,7 +384,7 @@
       <div id="win-ranking" class="win-ranking hidden"><span class="svg-icon" data-icon="medal"></span> 进入排行榜</div>
       <div class="btn-row">
         <button id="btn-play-again" class="primary-btn">再玩一次</button>
-        <button id="btn-win-menu" class="secondary-btn">返回主菜单</button>
+        <button id="btn-win-menu" class="secondary-btn"><span class="svg-icon" data-icon="back"></span> 返回主菜单</button>
       </div>
       <button id="btn-replay-win" class="mini-btn wide hidden">▶ 回放本局</button>
     </div>
@@ -396,7 +396,7 @@
       <h2 class="panel-title"><span class="svg-icon" data-icon="trophy"></span> 成就</h2>
       <ul id="achievements-list" class="record-list achievements-page-list"></ul>
       <div class="btn-row">
-        <button id="btn-achievements-back" class="primary-btn">返回</button>
+        <button id="btn-achievements-back" class="primary-btn"><span class="svg-icon" data-icon="back"></span> 返回</button>
       </div>
     </div>
   </div>
@@ -413,7 +413,7 @@
       <ul id="ranking-list" class="ranking-list record-list"></ul>
       <div class="btn-row">
         <button id="btn-ranking-clear" class="secondary-btn">清空本难度</button>
-        <button id="btn-ranking-back" class="primary-btn">返回</button>
+        <button id="btn-ranking-back" class="primary-btn"><span class="svg-icon" data-icon="back"></span> 返回</button>
       </div>
     </div>
   </div>
@@ -425,7 +425,7 @@
       <div class="shop-balance"><span class="svg-icon" data-icon="money"></span> 金币余额：<b id="shop-coins">0</b></div>
       <div id="shop-list" class="shop-list"></div>
       <div class="btn-row">
-        <button id="btn-shop-back" class="primary-btn">返回</button>
+        <button id="btn-shop-back" class="primary-btn"><span class="svg-icon" data-icon="back"></span> 返回</button>
       </div>
     </div>
   </div>
@@ -519,7 +519,7 @@
 
   <!-- ================= 回放控制条 ================= -->
   <div id="replay-bar" class="replay-bar hidden">
-    <button id="btn-replay-exit" class="mini-btn">✖ 退出</button>
+    <button id="btn-replay-exit" class="mini-btn"><span class="svg-icon" data-icon="close"></span> 退出</button>
     <span id="replay-time" class="replay-time">0.0s / 0.0s</span>
     <button id="btn-replay-pause" class="mini-btn"><span class="svg-icon" data-icon="pause"></span> 暂停</button>
     <button id="btn-replay-view" class="mini-btn"><span class="svg-icon" data-icon="camera"></span> 跟随</button>
